@@ -10,6 +10,7 @@
 
 #include "mystral/js/engine.h"
 #include "mystral/js/module_system.h"
+#include <algorithm>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -74,6 +75,7 @@ public:
         isolate_ = v8::Isolate::New(create_params);
         allocator_ = create_params.array_buffer_allocator;
         isolate_->SetData(0, this);
+        isolate_->SetPromiseRejectCallback(&V8Engine::promiseRejectCallback);
 
         // Create context
         v8::Isolate::Scope isolate_scope(isolate_);
@@ -112,6 +114,11 @@ public:
             entry.second.Reset();
         }
         moduleCache_.clear();
+        for (auto& rejection : pendingPromiseRejections_) {
+            rejection.promise.Reset();
+            rejection.reason.Reset();
+        }
+        pendingPromiseRejections_.clear();
         privateKey_.Reset();
         context_.Reset();
         isolate_->Dispose();
@@ -800,6 +807,7 @@ public:
             isolate_->PerformMicrotaskCheckpoint();
         }
         isolate_->PerformMicrotaskCheckpoint();
+        reportPendingPromiseRejections(context);
     }
 
     void beginFrame() override {
@@ -1176,6 +1184,67 @@ private:
         }
     }
 
+    struct PendingPromiseRejection {
+        v8::Global<v8::Promise> promise;
+        v8::Global<v8::Value> reason;
+        int checkpoints = 0;
+    };
+
+    static void promiseRejectCallback(v8::PromiseRejectMessage message) {
+        v8::Isolate* isolate = v8::Isolate::GetCurrent();
+        if (!isolate) return;
+        auto* engine = static_cast<V8Engine*>(isolate->GetData(0));
+        if (!engine) return;
+
+        if (message.GetEvent() == v8::kPromiseRejectWithNoHandler) {
+            PendingPromiseRejection rejection;
+            rejection.promise.Reset(isolate, message.GetPromise());
+            rejection.reason.Reset(isolate, message.GetValue());
+            engine->pendingPromiseRejections_.push_back(std::move(rejection));
+            return;
+        }
+        if (message.GetEvent() == v8::kPromiseHandlerAddedAfterReject) {
+            const auto promise = message.GetPromise();
+            auto& pending = engine->pendingPromiseRejections_;
+            pending.erase(std::remove_if(pending.begin(), pending.end(),
+                [isolate, promise](PendingPromiseRejection& rejection) {
+                    if (rejection.promise.Get(isolate) != promise) return false;
+                    rejection.promise.Reset();
+                    rejection.reason.Reset();
+                    return true;
+                }), pending.end());
+        }
+    }
+
+    void reportPendingPromiseRejections(v8::Local<v8::Context> context) {
+        auto& pending = pendingPromiseRejections_;
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (++it->checkpoints < 2) {
+                ++it;
+                continue;
+            }
+            v8::Local<v8::Value> reason = it->reason.Get(isolate_);
+            std::string message;
+            if (reason->IsObject()) {
+                v8::Local<v8::Value> stack;
+                if (reason.As<v8::Object>()
+                        ->Get(context, v8::String::NewFromUtf8Literal(isolate_, "stack"))
+                        .ToLocal(&stack) && stack->IsString()) {
+                    v8::String::Utf8Value text(isolate_, stack);
+                    if (*text) message = *text;
+                }
+            }
+            if (message.empty()) {
+                v8::String::Utf8Value text(isolate_, reason);
+                message = *text ? *text : "<unknown>";
+            }
+            std::cerr << "[V8] Unhandled promise rejection: " << message << std::endl;
+            it->promise.Reset();
+            it->reason.Reset();
+            it = pending.erase(it);
+        }
+    }
+
     // Weak reference data for GC-triggered Dawn resource cleanup
     struct WeakRef {
         v8::Persistent<v8::Value> persistent;
@@ -1193,6 +1262,7 @@ private:
     std::unordered_map<int, std::string> moduleIdToPath_;  // Reverse lookup: module hash -> path
     std::unordered_set<v8::Persistent<v8::Value>*> frameHandles_;  // Handles to free at end of frame
     std::vector<NativeFunction*> frameNativeFunctions_;  // NativeFunction allocations to free at end of frame
+    std::vector<PendingPromiseRejection> pendingPromiseRejections_;
     bool inFrame_ = false;  // True during animation frame execution
     bool frameTrackingSuspended_ = false;  // When true, skip frame tracking for new allocations
 };
