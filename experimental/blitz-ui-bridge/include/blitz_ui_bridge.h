@@ -41,7 +41,23 @@ BLITZ_UI_API bool blitz_ui_append_node_by_id(
     const char *parent_id,
     size_t parent_id_len,
     uint64_t child_handle);
+BLITZ_UI_API bool blitz_ui_insert_node_before(
+    BlitzUiBridge *bridge,
+    uint64_t child_handle,
+    uint64_t reference_handle);
 BLITZ_UI_API bool blitz_ui_set_node_attribute(
+    BlitzUiBridge *bridge,
+    uint64_t handle,
+    const char *name,
+    size_t name_len,
+    const char *value,
+    size_t value_len);
+BLITZ_UI_API bool blitz_ui_set_node_inner_html(
+    BlitzUiBridge *bridge,
+    uint64_t handle,
+    const char *html,
+    size_t html_len);
+BLITZ_UI_API bool blitz_ui_set_node_style(
     BlitzUiBridge *bridge,
     uint64_t handle,
     const char *name,

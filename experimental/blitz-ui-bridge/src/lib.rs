@@ -281,6 +281,21 @@ impl Bridge {
         true
     }
 
+    fn insert_node_before(&mut self, child_handle: u64, reference_handle: u64) -> bool {
+        let Some(child) = self.dynamic_nodes.get(&child_handle).copied() else {
+            return false;
+        };
+        let Some(reference) = self.dynamic_nodes.get(&reference_handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.insert_nodes_before(reference, &[child]);
+        }
+        self.dirty = true;
+        true
+    }
+
     fn set_node_attribute(&mut self, handle: u64, name: &str, value: &str) -> bool {
         let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
             return false;
@@ -293,6 +308,30 @@ impl Bridge {
                 value,
             );
         }
+        self.dirty = true;
+        true
+    }
+
+    fn set_node_inner_html(&mut self, handle: u64, html: &str) -> bool {
+        let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.remove_and_drop_all_children(node_id);
+            DocumentHtmlParser::parse_inner_html_into_mutator(&mut mutator, node_id, html);
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn set_node_style(&mut self, handle: u64, name: &str, value: &str) -> bool {
+        let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
+            return false;
+        };
+        self.document
+            .as_mut()
+            .set_style_property(node_id, name, value);
         self.dirty = true;
         true
     }
@@ -683,6 +722,23 @@ pub unsafe extern "C" fn blitz_ui_append_node_by_id(
     unsafe { (*bridge).append_node_by_id(parent_id, child_handle) }
 }
 
+/// Inserts one bridge-created node before another.
+///
+/// # Safety
+///
+/// `bridge` must be live and both handles must come from this bridge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_insert_node_before(
+    bridge: *mut Bridge,
+    child_handle: u64,
+    reference_handle: u64,
+) -> bool {
+    if bridge.is_null() {
+        return false;
+    }
+    unsafe { (*bridge).insert_node_before(child_handle, reference_handle) }
+}
+
 /// Sets an attribute on a bridge-created node.
 ///
 /// # Safety
@@ -707,6 +763,55 @@ pub unsafe extern "C" fn blitz_ui_set_node_attribute(
         return false;
     };
     unsafe { (*bridge).set_node_attribute(handle, name, value) }
+}
+
+/// Replaces parsed HTML content on a bridge-created node.
+///
+/// # Safety
+///
+/// `bridge` and `handle` must be live. `html` must reference readable UTF-8
+/// memory for `html_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_node_inner_html(
+    bridge: *mut Bridge,
+    handle: u64,
+    html: *const c_char,
+    html_len: usize,
+) -> bool {
+    if bridge.is_null() || html.is_null() {
+        return false;
+    }
+    let html = unsafe { std::slice::from_raw_parts(html.cast::<u8>(), html_len) };
+    let Ok(html) = std::str::from_utf8(html) else {
+        return false;
+    };
+    unsafe { (*bridge).set_node_inner_html(handle, html) }
+}
+
+/// Sets one inline style property on a bridge-created node.
+///
+/// # Safety
+///
+/// `bridge` and `handle` must be live. `name` and `value` must reference
+/// readable UTF-8 memory for their supplied lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_node_style(
+    bridge: *mut Bridge,
+    handle: u64,
+    name: *const c_char,
+    name_len: usize,
+    value: *const c_char,
+    value_len: usize,
+) -> bool {
+    if bridge.is_null() || name.is_null() || value.is_null() {
+        return false;
+    }
+    let name = unsafe { std::slice::from_raw_parts(name.cast::<u8>(), name_len) };
+    let value = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), value_len) };
+    let (Ok(name), Ok(value)) = (std::str::from_utf8(name), std::str::from_utf8(value)) else {
+        return false;
+    };
+    unsafe { (*bridge).set_node_style(handle, name, value) }
 }
 
 /// Replaces the text content of a bridge-created node.
