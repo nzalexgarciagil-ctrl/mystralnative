@@ -20,6 +20,9 @@
 #include "mystral/audio/audio_bindings.h"
 #include "mystral/vfs/embedded_bundle.h"
 #include "mystral/async/event_loop.h"
+#ifdef MYSTRAL_HAS_BLITZ_UI
+#include "mystral/ui/blitz_ui.h"
+#endif
 #include "storage/local_storage.h"
 
 // Ray tracing bindings (conditional)
@@ -432,6 +435,13 @@ public:
         // Set up module system (ESM/CJS resolution)
         setupModules();
 
+#ifdef MYSTRAL_HAS_BLITZ_UI
+        if (!ui::initBlitzUi(jsEngine_.get(), width_, height_, config_.debug)) {
+            std::cerr << "[Mystral] Failed to initialize Blitz UI integration" << std::endl;
+            return false;
+        }
+#endif
+
         // Set up DOM event system (document, window, addEventListener, etc.)
         setupDOMEvents();
 
@@ -506,6 +516,10 @@ public:
         // Clean up audio resources FIRST before touching JS objects
         // (Audio callback thread may be accessing JS handles)
         audio::cleanupAudioBindings();
+
+#ifdef MYSTRAL_HAS_BLITZ_UI
+        ui::shutdownBlitzUi();
+#endif
 
         // Clean up ray tracing resources
 #ifdef MYSTRAL_HAS_RAYTRACING
@@ -838,6 +852,10 @@ public:
 
         // Execute requestAnimationFrame callbacks (renders a frame)
         executeAnimationFrameCallbacks();
+
+#ifdef MYSTRAL_HAS_BLITZ_UI
+        ui::processBlitzUiFrame();
+#endif
 
 #ifdef MYSTRAL_HAS_WEBGL
         // WebGL drawing buffers are presented at the frame-compositing boundary.

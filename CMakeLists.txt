@@ -38,6 +38,7 @@ option(MYSTRAL_USE_WGPU "Use wgpu-native WebGPU implementation" OFF)  # Alternat
 
 # WebGL 2 compatibility (optional - ANGLE/D3D11 on Windows)
 option(MYSTRAL_USE_WEBGL "Enable ANGLE-backed WebGL 2 compatibility" OFF)
+option(MYSTRAL_USE_BLITZ_UI "Enable the experimental shared Blitz UI host" OFF)
 set(MYSTRAL_ANGLE_ROOT "" CACHE PATH "ANGLE runtime root containing headers and Windows DLLs")
 
 # HTML5 parser and DOM core (optional - Lexbor)
@@ -1084,6 +1085,14 @@ if(MYSTRAL_USE_WEBGL)
         src/webgl/context.cpp
         src/webgl/bindings.cpp
     )
+endif()
+
+if(MYSTRAL_USE_BLITZ_UI)
+    if(NOT WIN32 OR NOT MYSTRAL_USE_WEBGL)
+        message(FATAL_ERROR "MYSTRAL_USE_BLITZ_UI currently requires Windows and MYSTRAL_USE_WEBGL")
+    endif()
+    add_compile_definitions(MYSTRAL_HAS_BLITZ_UI)
+    list(APPEND MYSTRAL_SOURCES src/ui/blitz_ui.cpp)
 endif()
 
 if(LEXBOR_FOUND)
