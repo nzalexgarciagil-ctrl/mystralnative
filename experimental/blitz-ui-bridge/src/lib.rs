@@ -1,6 +1,6 @@
 use anyrender::{PaintScene as _, ResourceId};
 use anyrender_vello_hybrid::{ImageManager, VelloHybridScenePainter};
-use blitz_dom::{DocumentConfig, LocalName, QualName, ns, util::Color};
+use blitz_dom::{DocumentConfig, LocalName, NodeId, QualName, ns, util::Color};
 use blitz_html::{DocumentHtmlParser, HtmlDocument};
 use blitz_paint::paint_scene;
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -40,6 +40,9 @@ pub struct Bridge {
     width: u32,
     height: u32,
     document: HtmlDocument,
+    dirty: bool,
+    dynamic_nodes: FxHashMap<u64, NodeId>,
+    next_dynamic_handle: u64,
     buffer_renderer: BufferRenderer,
     renderer: Renderer,
     resources: Resources,
@@ -211,6 +214,9 @@ fn create_bridge(html: &str, css: &str, width: u32, height: u32) -> Bridge {
         width,
         height,
         document,
+        dirty: false,
+        dynamic_nodes: FxHashMap::default(),
+        next_dynamic_handle: 1,
         buffer_renderer,
         renderer,
         resources: Resources::new(),
@@ -232,6 +238,77 @@ fn create_bridge(html: &str, css: &str, width: u32, height: u32) -> Bridge {
 }
 
 impl Bridge {
+    fn create_element(&mut self, tag_name: &str) -> u64 {
+        let node_id = {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.create_element(
+                QualName::new(None, ns!(html), LocalName::from(tag_name)),
+                Vec::new(),
+            )
+        };
+        let handle = self.next_dynamic_handle;
+        self.next_dynamic_handle += 1;
+        self.dynamic_nodes.insert(handle, node_id);
+        handle
+    }
+
+    fn append_node_by_id(&mut self, parent_id: &str, child_handle: u64) -> bool {
+        let Some(parent) = self.document.as_mut().get_element_by_id(parent_id) else {
+            return false;
+        };
+        let Some(child) = self.dynamic_nodes.get(&child_handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.append_children(parent, &[child]);
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn set_node_attribute(&mut self, handle: u64, name: &str, value: &str) -> bool {
+        let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.set_attribute(
+                node_id,
+                QualName::new(None, ns!(), LocalName::from(name)),
+                value,
+            );
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn set_node_text(&mut self, handle: u64, text: &str) -> bool {
+        let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.remove_and_drop_all_children(node_id);
+            let text_id = mutator.create_text_node(text);
+            mutator.append_children(node_id, &[text_id]);
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn remove_node(&mut self, handle: u64) -> bool {
+        let Some(node_id) = self.dynamic_nodes.remove(&handle) else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.remove_and_drop_node(node_id);
+        }
+        self.dirty = true;
+        true
+    }
+
     fn set_text_by_id(&mut self, id: &str, text: &str) -> bool {
         let Some(element_id) = self.document.as_mut().get_element_by_id(id) else {
             return false;
@@ -242,7 +319,7 @@ impl Bridge {
             let text_id = mutator.create_text_node(text);
             mutator.append_children(element_id, &[text_id]);
         }
-        self.document.as_mut().resolve(0.0);
+        self.dirty = true;
         true
     }
 
@@ -258,7 +335,7 @@ impl Bridge {
                 value,
             );
         }
-        self.document.as_mut().resolve(0.0);
+        self.dirty = true;
         true
     }
 
@@ -271,7 +348,7 @@ impl Bridge {
             mutator.remove_and_drop_all_children(element_id);
             DocumentHtmlParser::parse_inner_html_into_mutator(&mut mutator, element_id, html);
         }
-        self.document.as_mut().resolve(0.0);
+        self.dirty = true;
         true
     }
 
@@ -282,7 +359,7 @@ impl Bridge {
         self.document
             .as_mut()
             .set_style_property(element_id, name, value);
-        self.document.as_mut().resolve(0.0);
+        self.dirty = true;
         true
     }
 
@@ -360,6 +437,10 @@ impl Bridge {
     }
 
     fn render(&mut self) -> f64 {
+        if self.dirty {
+            self.document.as_mut().resolve(0.0);
+            self.dirty = false;
+        }
         if self.common_state {
             self.transition(
                 D3D12_RESOURCE_STATE_COMMON,
@@ -516,6 +597,115 @@ pub unsafe extern "C" fn blitz_ui_fence_value(bridge: *const Bridge) -> u64 {
         return 0;
     }
     unsafe { (*bridge).fence_value }
+}
+
+/// Creates a detached HTML element and returns its bridge-local handle.
+///
+/// # Safety
+///
+/// `bridge` must be a live pointer returned by `blitz_ui_create`. `tag_name`
+/// must reference readable UTF-8 memory for `tag_name_len` bytes. The caller
+/// must provide exclusive bridge access for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_create_element(
+    bridge: *mut Bridge,
+    tag_name: *const c_char,
+    tag_name_len: usize,
+) -> u64 {
+    if bridge.is_null() || tag_name.is_null() {
+        return 0;
+    }
+    let tag_name = unsafe { std::slice::from_raw_parts(tag_name.cast::<u8>(), tag_name_len) };
+    let Ok(tag_name) = std::str::from_utf8(tag_name) else {
+        return 0;
+    };
+    unsafe { (*bridge).create_element(tag_name) }
+}
+
+/// Appends a bridge-created node to an existing parent selected by DOM ID.
+///
+/// # Safety
+///
+/// `bridge` must be live, `parent_id` must reference readable UTF-8 memory for
+/// its supplied length, and `child_handle` must come from this bridge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_append_node_by_id(
+    bridge: *mut Bridge,
+    parent_id: *const c_char,
+    parent_id_len: usize,
+    child_handle: u64,
+) -> bool {
+    if bridge.is_null() || parent_id.is_null() {
+        return false;
+    }
+    let parent_id = unsafe { std::slice::from_raw_parts(parent_id.cast::<u8>(), parent_id_len) };
+    let Ok(parent_id) = std::str::from_utf8(parent_id) else {
+        return false;
+    };
+    unsafe { (*bridge).append_node_by_id(parent_id, child_handle) }
+}
+
+/// Sets an attribute on a bridge-created node.
+///
+/// # Safety
+///
+/// `bridge` and `handle` must be live. `name` and `value` must reference
+/// readable UTF-8 memory for their supplied lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_node_attribute(
+    bridge: *mut Bridge,
+    handle: u64,
+    name: *const c_char,
+    name_len: usize,
+    value: *const c_char,
+    value_len: usize,
+) -> bool {
+    if bridge.is_null() || name.is_null() || value.is_null() {
+        return false;
+    }
+    let name = unsafe { std::slice::from_raw_parts(name.cast::<u8>(), name_len) };
+    let value = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), value_len) };
+    let (Ok(name), Ok(value)) = (std::str::from_utf8(name), std::str::from_utf8(value)) else {
+        return false;
+    };
+    unsafe { (*bridge).set_node_attribute(handle, name, value) }
+}
+
+/// Replaces the text content of a bridge-created node.
+///
+/// # Safety
+///
+/// `bridge` and `handle` must be live. `text` must reference readable UTF-8
+/// memory for `text_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_node_text(
+    bridge: *mut Bridge,
+    handle: u64,
+    text: *const c_char,
+    text_len: usize,
+) -> bool {
+    if bridge.is_null() || text.is_null() {
+        return false;
+    }
+    let text = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
+    unsafe { (*bridge).set_node_text(handle, text) }
+}
+
+/// Removes and drops a bridge-created node.
+///
+/// # Safety
+///
+/// `bridge` must be live and `handle` must come from this bridge. The caller
+/// must not use the handle after a successful call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_remove_node(bridge: *mut Bridge, handle: u64) -> bool {
+    if bridge.is_null() {
+        return false;
+    }
+    unsafe { (*bridge).remove_node(handle) }
 }
 
 /// Replaces an element's text content by DOM ID and resolves layout.

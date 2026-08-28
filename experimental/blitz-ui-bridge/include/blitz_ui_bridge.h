@@ -27,6 +27,28 @@ BLITZ_UI_API BlitzUiBridge *blitz_ui_create(
 BLITZ_UI_API intptr_t blitz_ui_shared_handle(const BlitzUiBridge *bridge);
 BLITZ_UI_API intptr_t blitz_ui_fence_handle(const BlitzUiBridge *bridge);
 BLITZ_UI_API uint64_t blitz_ui_fence_value(const BlitzUiBridge *bridge);
+BLITZ_UI_API uint64_t blitz_ui_create_element(
+    BlitzUiBridge *bridge,
+    const char *tag_name,
+    size_t tag_name_len);
+BLITZ_UI_API bool blitz_ui_append_node_by_id(
+    BlitzUiBridge *bridge,
+    const char *parent_id,
+    size_t parent_id_len,
+    uint64_t child_handle);
+BLITZ_UI_API bool blitz_ui_set_node_attribute(
+    BlitzUiBridge *bridge,
+    uint64_t handle,
+    const char *name,
+    size_t name_len,
+    const char *value,
+    size_t value_len);
+BLITZ_UI_API bool blitz_ui_set_node_text(
+    BlitzUiBridge *bridge,
+    uint64_t handle,
+    const char *text,
+    size_t text_len);
+BLITZ_UI_API bool blitz_ui_remove_node(BlitzUiBridge *bridge, uint64_t handle);
 BLITZ_UI_API bool blitz_ui_set_text_by_id(
     BlitzUiBridge *bridge,
     const char *id,
