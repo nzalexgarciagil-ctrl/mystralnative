@@ -246,6 +246,17 @@ impl Bridge {
         true
     }
 
+    fn set_style_by_id(&mut self, id: &str, name: &str, value: &str) -> bool {
+        let Some(element_id) = self.document.as_mut().get_element_by_id(id) else {
+            return false;
+        };
+        self.document
+            .as_mut()
+            .set_style_property(element_id, name, value);
+        self.document.as_mut().resolve(0.0);
+        true
+    }
+
     fn import_target(&self) -> (wgpu::Texture, TextureView) {
         let descriptor = TextureDescriptor {
             label: Some("Blitz shared UI texture"),
@@ -505,6 +516,39 @@ pub unsafe extern "C" fn blitz_ui_set_text_by_id(
         return false;
     };
     unsafe { (*bridge).set_text_by_id(id, text) }
+}
+
+/// Sets one inline style property by DOM ID and resolves layout.
+///
+/// # Safety
+///
+/// `bridge` must be a live pointer returned by `blitz_ui_create`. `id`, `name`,
+/// and `value` must reference readable UTF-8 memory for their supplied lengths.
+/// The caller must provide exclusive bridge access for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_style_by_id(
+    bridge: *mut Bridge,
+    id: *const c_char,
+    id_len: usize,
+    name: *const c_char,
+    name_len: usize,
+    value: *const c_char,
+    value_len: usize,
+) -> bool {
+    if bridge.is_null() || id.is_null() || name.is_null() || value.is_null() {
+        return false;
+    }
+    let id = unsafe { std::slice::from_raw_parts(id.cast::<u8>(), id_len) };
+    let name = unsafe { std::slice::from_raw_parts(name.cast::<u8>(), name_len) };
+    let value = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), value_len) };
+    let (Ok(id), Ok(name), Ok(value)) = (
+        std::str::from_utf8(id),
+        std::str::from_utf8(name),
+        std::str::from_utf8(value),
+    ) else {
+        return false;
+    };
+    unsafe { (*bridge).set_style_by_id(id, name, value) }
 }
 
 /// Renders one UI frame and returns its GPU submission time in milliseconds.

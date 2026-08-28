@@ -33,6 +33,14 @@ BLITZ_UI_API bool blitz_ui_set_text_by_id(
     size_t id_len,
     const char *text,
     size_t text_len);
+BLITZ_UI_API bool blitz_ui_set_style_by_id(
+    BlitzUiBridge *bridge,
+    const char *id,
+    size_t id_len,
+    const char *name,
+    size_t name_len,
+    const char *value,
+    size_t value_len);
 BLITZ_UI_API double blitz_ui_render(BlitzUiBridge *bridge);
 BLITZ_UI_API void blitz_ui_destroy(BlitzUiBridge *bridge);
 
