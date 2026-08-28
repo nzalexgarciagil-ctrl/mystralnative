@@ -238,6 +238,11 @@ public:
     virtual void gc() = 0;
 
     /**
+     * Run queued Promise reactions and other engine microtasks.
+     */
+    virtual void processMicrotasks() {}
+
+    /**
      * Signal the start of a new animation frame.
      * Enables per-frame allocation tracking (e.g., NativeFunction objects).
      * Must be called before executeAnimationFrameCallbacks().

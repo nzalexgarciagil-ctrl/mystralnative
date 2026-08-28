@@ -604,6 +604,10 @@ public:
         JS_RunGC(runtime_);
     }
 
+    void processMicrotasks() override {
+        executePendingJobs();
+    }
+
     // ========================================================================
     // Error Handling
     // ========================================================================

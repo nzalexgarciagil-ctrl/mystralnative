@@ -110,7 +110,14 @@ const void *readPixelData(js::JSValueHandle value) {
   if (g_engine->isNull(value) || g_engine->isUndefined(value)) {
     return nullptr;
   }
-  return g_engine->getArrayBufferData(value, nullptr);
+  if (void *data = g_engine->getArrayBufferData(value, nullptr)) {
+    return data;
+  }
+  auto imageData = g_engine->getProperty(value, "_data");
+  if (!g_engine->isNull(imageData) && !g_engine->isUndefined(imageData)) {
+    return g_engine->getArrayBufferData(imageData, nullptr);
+  }
+  return nullptr;
 }
 
 void setConstant(js::JSValueHandle object, const char *name, uint32_t value) {
@@ -970,11 +977,21 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
           "texImage2D",
           [capturedContext](void *,
                             const std::vector<js::JSValueHandle> &args) {
-            if (requireArguments(args, 9, "texImage2D"))
+            if (args.size() >= 9) {
               capturedContext->texImage2D(
                   toUint32(args[0]), toInt32(args[1]), toInt32(args[2]),
                   toInt32(args[3]), toInt32(args[4]), toInt32(args[5]),
                   toUint32(args[6]), toUint32(args[7]), readPixelData(args[8]));
+            } else if (args.size() >= 6) {
+              auto source = args[5];
+              capturedContext->texImage2D(
+                  toUint32(args[0]), toInt32(args[1]), toInt32(args[2]),
+                  static_cast<int32_t>(g_engine->toNumber(g_engine->getProperty(source, "width"))),
+                  static_cast<int32_t>(g_engine->toNumber(g_engine->getProperty(source, "height"))),
+                  0, toUint32(args[3]), toUint32(args[4]), readPixelData(source));
+            } else {
+              requireArguments(args, 6, "texImage2D");
+            }
             return g_engine->newUndefined();
           }));
   engine->setProperty(

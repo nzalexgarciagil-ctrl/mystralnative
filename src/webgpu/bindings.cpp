@@ -1070,6 +1070,12 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
             }
 #endif
 
+            auto registerElement =
+                g_engine->getGlobalProperty("__mystralRegisterElement");
+            if (g_engine->isFunction(registerElement)) {
+                element = g_engine->call(registerElement,
+                                         g_engine->newUndefined(), {element});
+            }
             return element;
         })
     );

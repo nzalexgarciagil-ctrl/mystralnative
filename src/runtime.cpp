@@ -474,6 +474,7 @@ public:
             std::cerr << "[Mystral] Failed to initialize WebGPU bindings" << std::endl;
             return false;
         }
+        setupImage();
 
         // In no-SDL mode, set the offscreen texture for headless rendering
         if (config_.noSdl) {
@@ -1667,9 +1668,16 @@ private:
                     }
 
                     auto headersVal = jsEngine_->getProperty(optObj, "headers");
-                    if (!jsEngine_->isUndefined(headersVal)) {
-                        // Get header keys - this is simplified, real impl would iterate
-                        // For now, just handle common headers
+                    if (jsEngine_->isArray(headersVal)) {
+                        auto lengthVal = jsEngine_->getProperty(headersVal, "length");
+                        auto length = static_cast<uint32_t>(jsEngine_->toNumber(lengthVal));
+                        for (uint32_t index = 0; index < length; ++index) {
+                            auto pair = jsEngine_->getPropertyIndex(headersVal, index);
+                            if (!jsEngine_->isArray(pair)) continue;
+                            auto name = jsEngine_->toString(jsEngine_->getPropertyIndex(pair, 0));
+                            auto value = jsEngine_->toString(jsEngine_->getPropertyIndex(pair, 1));
+                            if (!name.empty()) options.headers[name] = value;
+                        }
                     }
 
                     auto bodyVal = jsEngine_->getProperty(optObj, "body");
@@ -2264,6 +2272,7 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
             this._responseHeaders = new Headers();
             this._listeners = new Map();
             this._aborted = false;
+            this._async = true;
             this.upload = { addEventListener() {}, removeEventListener() {} };
         }
 
@@ -2291,9 +2300,9 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
         }
 
         open(method, url, async = true, username, password) {
-            if (!async) throw new Error('Synchronous XMLHttpRequest is not supported');
             this._method = String(method || 'GET').toUpperCase();
             this._url = String(url);
+            this._async = async !== false;
             this._setReadyState(XMLHttpRequest.OPENED);
         }
 
@@ -2316,6 +2325,21 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
 
         overrideMimeType() {}
 
+        _applyData(data) {
+            const text = new TextDecoder().decode(data);
+            this._dispatch('progress', { loaded: data.byteLength, total: data.byteLength, lengthComputable: true });
+            switch (this.responseType) {
+                case 'arraybuffer': this.response = data; break;
+                case 'blob': this.response = new Blob([data]); break;
+                case 'json': this.response = text ? JSON.parse(text) : null; break;
+                case 'document': this.response = null; break;
+                default:
+                    this.response = text;
+                    this.responseText = text;
+                    break;
+            }
+        }
+
         abort() {
             this._aborted = true;
             this.status = 0;
@@ -2332,7 +2356,7 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
             }
             this._aborted = false;
             let timeoutHandle = null;
-            if (this.timeout > 0) {
+            if (this._async && this.timeout > 0) {
                 timeoutHandle = setTimeout(() => {
                     if (this.readyState === XMLHttpRequest.DONE) return;
                     this._aborted = true;
@@ -2344,6 +2368,29 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
             }
             this._dispatch('loadstart');
             try {
+                if (!this._async) {
+                    const nativeOptions = {
+                        method: this._method,
+                        headers: [...this._headers.entries()],
+                        body
+                    };
+                    const result = __httpRequest(this._url, nativeOptions);
+                    if (!result || result.error) {
+                        throw new Error(result?.error || 'Synchronous XMLHttpRequest failed');
+                    }
+                    this.status = result.status || 0;
+                    this.statusText = result.ok ? 'OK' : 'Error';
+                    this.responseURL = result.url || this._url;
+                    this._responseHeaders = new Headers(result.headers || {});
+                    this._setReadyState(XMLHttpRequest.HEADERS_RECEIVED);
+                    this._setReadyState(XMLHttpRequest.LOADING);
+                    const data = result.data instanceof ArrayBuffer ? result.data : new ArrayBuffer(0);
+                    this._applyData(data);
+                    this._setReadyState(XMLHttpRequest.DONE);
+                    this._dispatch('load');
+                    this._dispatch('loadend');
+                    return;
+                }
                 const response = await fetch(this._url, {
                     method: this._method,
                     headers: this._headers,
@@ -2361,18 +2408,7 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
 
                 const data = await response.arrayBuffer();
                 if (this._aborted) return;
-                const text = new TextDecoder().decode(data);
-                this._dispatch('progress', { loaded: data.byteLength, total: data.byteLength, lengthComputable: true });
-                switch (this.responseType) {
-                    case 'arraybuffer': this.response = data; break;
-                    case 'blob': this.response = new Blob([data]); break;
-                    case 'json': this.response = text ? JSON.parse(text) : null; break;
-                    case 'document': this.response = null; break;
-                    default:
-                        this.response = text;
-                        this.responseText = text;
-                        break;
-                }
+                this._applyData(data);
                 if (timeoutHandle !== null) clearTimeout(timeoutHandle);
                 this._setReadyState(XMLHttpRequest.DONE);
                 this._dispatch('load');
@@ -2907,6 +2943,82 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
                 webSocketCallbacks_.erase(callbackIt);
             }
         }
+    }
+
+    void setupImage() {
+        if (!jsEngine_) return;
+        const char* imagePolyfill = R"IMAGE(
+(function () {
+    class HTMLImageElement extends HTMLElement {
+        constructor(width, height) {
+            super();
+            this.width = Number(width) || 0;
+            this.height = Number(height) || 0;
+            this.naturalWidth = 0;
+            this.naturalHeight = 0;
+            this.complete = true;
+            this.crossOrigin = null;
+            this.decoding = 'auto';
+            this.loading = 'eager';
+            this.onload = null;
+            this.onerror = null;
+            this._src = '';
+            this._data = null;
+            this._listeners = new Map();
+            this._decodePromise = Promise.resolve();
+        }
+        addEventListener(type, callback) {
+            if (typeof callback !== 'function') return;
+            const listeners = this._listeners.get(type) || [];
+            listeners.push(callback);
+            this._listeners.set(type, listeners);
+        }
+        removeEventListener(type, callback) {
+            const listeners = this._listeners.get(type) || [];
+            this._listeners.set(type, listeners.filter(listener => listener !== callback));
+        }
+        _dispatch(type, extra = {}) {
+            const event = { type, target: this, currentTarget: this, ...extra };
+            const handler = this['on' + type];
+            if (typeof handler === 'function') handler.call(this, event);
+            for (const listener of this._listeners.get(type) || []) listener.call(this, event);
+        }
+        set src(value) {
+            this._src = String(value || '');
+            if (!this._src) {
+                this.complete = true;
+                this._decodePromise = Promise.resolve();
+                return;
+            }
+            this.complete = false;
+            let resolved = this._src;
+            try {
+                resolved = new URL(this._src, document.baseURI || location.href).toString();
+            } catch {}
+            this._decodePromise = (async () => {
+                const response = await fetch(resolved);
+                if (!response.ok) throw new Error(`Image request failed: ${response.status}`);
+                const bitmap = await createImageBitmap(await response.blob());
+                this.width = this.naturalWidth = bitmap.width;
+                this.height = this.naturalHeight = bitmap.height;
+                this._data = bitmap._data;
+                this.complete = true;
+                this._dispatch('load');
+            })().catch(error => {
+                this.complete = true;
+                this._dispatch('error', { error, message: error?.message || String(error) });
+                throw error;
+            });
+        }
+        get src() { return this._src; }
+        decode() { return this._decodePromise; }
+    }
+    globalThis.HTMLImageElement = HTMLImageElement;
+    globalThis.Image = HTMLImageElement;
+})();
+)IMAGE";
+        jsEngine_->evalScript(imagePolyfill, "image-polyfill.js");
+        std::cout << "[Mystral] Image API initialized" << std::endl;
     }
 
     void setupURL() {
@@ -3827,22 +3939,9 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
     }
 
     void processMicrotasks() {
-        // Process the microtask queue (for Promises)
-        // This is engine-specific:
-        // - QuickJS: Call js_std_loop or execute pending jobs
-        // - V8: Microtasks are usually auto-processed
-        // - JSC: Promises resolve through runloop integration
-
-        // For now, QuickJS needs explicit job execution
-        if (jsEngine_ && jsEngine_->getType() == js::EngineType::QuickJS) {
-            // QuickJS has a job queue for promises
-            // We can run pending jobs by evaluating a small script that triggers the queue
-            // Note: A proper implementation would call JS_ExecutePendingJob directly
-            // but that requires access to the raw context
+        if (jsEngine_) {
+            jsEngine_->processMicrotasks();
         }
-
-        // V8 and JSC handle microtasks automatically in their runloops
-        // So we don't need to do anything special for them
     }
 
     RuntimeConfig config_;
@@ -4162,7 +4261,7 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         // document.head (for script loading)
         auto head = jsEngine_->newObject();
         jsEngine_->setProperty(head, "tagName", jsEngine_->newString("HEAD"));
-        jsEngine_->setProperty(head, "appendChild", jsEngine_->newFunction("appendChild", [this](void*, const std::vector<js::JSValueHandle>& args) {
+        auto addToHead = jsEngine_->newFunction("addToHead", [this](void*, const std::vector<js::JSValueHandle>& args) {
             // For script loading, call onload callback asynchronously
             if (!args.empty()) {
                 auto el = args[0];
@@ -4178,7 +4277,12 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                     jsEngine_->call(setTimeout, jsEngine_->newUndefined(), timeoutArgs);
                 }
             }
-            return jsEngine_->newUndefined();
+            return args.empty() ? jsEngine_->newUndefined() : args[0];
+        });
+        jsEngine_->setProperty(head, "appendChild", addToHead);
+        jsEngine_->setProperty(head, "insertBefore", addToHead);
+        jsEngine_->setProperty(head, "removeChild", jsEngine_->newFunction("removeChild", [this](void*, const std::vector<js::JSValueHandle>& args) {
+            return args.empty() ? jsEngine_->newUndefined() : args[0];
         }));
         jsEngine_->setProperty(document, "head", head);
 
@@ -4197,6 +4301,20 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         // Set up document.createElement entirely in JavaScript for proper value handling
         // This must run AFTER document is set as a global
         const char* createElementSetup = R"(
+            const elementsByTagName = new Map();
+            globalThis.__mystralRegisterElement = function(element) {
+                const tagName = String(element?.tagName || element?.nodeName || '').toUpperCase();
+                if (!tagName) return element;
+                const elements = elementsByTagName.get(tagName) || [];
+                if (!elements.includes(element)) elements.push(element);
+                elementsByTagName.set(tagName, elements);
+                return element;
+            };
+            document.getElementsByTagName = function(tagName) {
+                tagName = String(tagName || '*').toUpperCase();
+                if (tagName === '*') return [...elementsByTagName.values()].flat();
+                return elementsByTagName.get(tagName) || [];
+            };
             const createDOMElement = function(tagName, properties = {}) {
                 const normalized = String(tagName || '').toLowerCase();
                 const element = Object.assign({
@@ -4216,9 +4334,10 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                 if (typeof __blitzUiCreateElement === 'function' && normalized !== 'canvas') {
                     element.__blitzHandle = __blitzUiCreateElement(normalized);
                 }
-                return typeof __mystralHydrateDOMTree === 'function'
+                const hydrated = typeof __mystralHydrateDOMTree === 'function'
                     ? __mystralHydrateDOMTree(element)
                     : element;
+                return __mystralRegisterElement(hydrated);
             };
             document.createElement = function(tagName) {
                 const normalized = String(tagName || '').toLowerCase();
@@ -4246,6 +4365,10 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                 }
                 return createDOMElement(normalized);
             };
+            __mystralRegisterElement(document.body);
+            __mystralRegisterElement(document.head);
+            const initialScript = createDOMElement('script');
+            initialScript.parentNode = document.head;
         )";
         jsEngine_->eval(createElementSetup, "createElement-setup");
 
