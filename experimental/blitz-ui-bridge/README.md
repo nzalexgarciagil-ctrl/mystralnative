@@ -18,9 +18,10 @@ The output library is `target/release/blitz_ui_bridge.dll`.
 1. Create one `BlitzUiBridge` for the process.
 2. Open `blitz_ui_shared_handle()` on the consumer D3D11 device.
 3. Open `blitz_ui_fence_handle()` as a D3D11 fence.
-4. Call `blitz_ui_render()` when the UI is dirty.
-5. Wait for `blitz_ui_fence_value()` before sampling the texture.
-6. Composite the premultiplied-alpha texture before presentation.
+4. Mirror text updates with `blitz_ui_set_text_by_id()`.
+5. Call `blitz_ui_render()` when the UI is dirty.
+6. Wait for `blitz_ui_fence_value()` before sampling the texture.
+7. Composite the premultiplied-alpha texture before presentation.
 
 The renderer transitions the shared texture from D3D12 render-target state to common state before signaling the fence. It restores render-target state on the next UI frame.
 

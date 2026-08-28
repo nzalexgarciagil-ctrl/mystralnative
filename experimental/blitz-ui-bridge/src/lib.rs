@@ -232,6 +232,20 @@ fn create_bridge(html: &str, css: &str, width: u32, height: u32) -> Bridge {
 }
 
 impl Bridge {
+    fn set_text_by_id(&mut self, id: &str, text: &str) -> bool {
+        let Some(element_id) = self.document.as_mut().get_element_by_id(id) else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.remove_and_drop_all_children(element_id);
+            let text_id = mutator.create_text_node(text);
+            mutator.append_children(element_id, &[text_id]);
+        }
+        self.document.as_mut().resolve(0.0);
+        true
+    }
+
     fn import_target(&self) -> (wgpu::Texture, TextureView) {
         let descriptor = TextureDescriptor {
             label: Some("Blitz shared UI texture"),
@@ -462,6 +476,35 @@ pub unsafe extern "C" fn blitz_ui_fence_value(bridge: *const Bridge) -> u64 {
         return 0;
     }
     unsafe { (*bridge).fence_value }
+}
+
+/// Replaces an element's text content by DOM ID and resolves layout.
+///
+/// # Safety
+///
+/// `bridge` must be a live pointer returned by `blitz_ui_create`. `id` and
+/// `text` must reference readable UTF-8 memory for their supplied lengths. The
+/// caller must provide exclusive bridge access for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_text_by_id(
+    bridge: *mut Bridge,
+    id: *const c_char,
+    id_len: usize,
+    text: *const c_char,
+    text_len: usize,
+) -> bool {
+    if bridge.is_null() || id.is_null() || text.is_null() {
+        return false;
+    }
+    let id = unsafe { std::slice::from_raw_parts(id.cast::<u8>(), id_len) };
+    let text = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+    let Ok(id) = std::str::from_utf8(id) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
+    unsafe { (*bridge).set_text_by_id(id, text) }
 }
 
 /// Renders one UI frame and returns its GPU submission time in milliseconds.
