@@ -1,0 +1,504 @@
+use anyrender::{PaintScene as _, ResourceId};
+use anyrender_vello_hybrid::{ImageManager, VelloHybridScenePainter};
+use blitz_dom::{DocumentConfig, util::Color};
+use blitz_html::HtmlDocument;
+use blitz_paint::paint_scene;
+use blitz_traits::shell::{ColorScheme, Viewport};
+use peniko::Fill;
+use peniko::kurbo::Rect;
+use rustc_hash::FxHashMap;
+use std::ffi::c_char;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
+use url::Url;
+use vello_common::paint::ImageId;
+use vello_hybrid::{
+    RenderSettings, RenderSize, RenderTargetConfig, Renderer, Resources, Scene, TextureBindings,
+};
+use wgpu::{
+    CommandEncoderDescriptor, Extent3d, PollType, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+};
+use wgpu_context::{BufferRenderer, BufferRendererConfig, WGPUContext};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_FENCE_FLAG_SHARED,
+    D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+    D3D12_MEMORY_POOL_UNKNOWN, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
+    D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
+    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12CommandAllocator,
+    ID3D12CommandList, ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
+    ID3D12PipelineState, ID3D12Resource,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::core::{Interface, PCWSTR};
+
+pub struct Bridge {
+    width: u32,
+    height: u32,
+    document: HtmlDocument,
+    buffer_renderer: BufferRenderer,
+    renderer: Renderer,
+    resources: Resources,
+    scene: Scene,
+    image_cache: FxHashMap<u64, ImageId>,
+    custom_textures: FxHashMap<ResourceId, TextureView>,
+    target: Option<wgpu::Texture>,
+    target_view: Option<TextureView>,
+    shared_handle: HANDLE,
+    shared_fence_handle: HANDLE,
+    fence: ID3D12Fence,
+    raw_device: ID3D12Device,
+    raw_queue: ID3D12CommandQueue,
+    fence_value: u64,
+    common_state: bool,
+    transition_objects: Vec<(
+        ID3D12CommandAllocator,
+        ID3D12GraphicsCommandList,
+        ID3D12CommandList,
+    )>,
+    _resource: ID3D12Resource,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.shared_handle);
+            let _ = CloseHandle(self.shared_fence_handle);
+        }
+    }
+}
+
+fn create_bridge(html: &str, css: &str, width: u32, height: u32) -> Bridge {
+    assert!(width > 0 && height > 0 && width <= u16::MAX as u32 && height <= u16::MAX as u32);
+    let html = html.replacen("</head>", &format!("<style>{css}</style></head>"), 1);
+    let mut document = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            base_url: Some(Url::parse("file:///blitz-ui-bridge/").unwrap().to_string()),
+            viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+            ..Default::default()
+        },
+    );
+    document.resolve(0.0);
+    document.as_mut().resolve(0.0);
+
+    let mut context = WGPUContext::new();
+    let buffer_renderer =
+        pollster::block_on(context.create_buffer_renderer(BufferRendererConfig {
+            width,
+            height,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+        }))
+        .expect("D3D12 WGPU device");
+    assert_eq!(
+        buffer_renderer.device_handle.adapter.get_info().backend,
+        wgpu::Backend::Dx12,
+        "D3D12 backend required"
+    );
+
+    let hal_device = unsafe {
+        buffer_renderer
+            .device()
+            .as_hal::<wgpu_hal::api::Dx12>()
+            .expect("WGPU D3D12 HAL device")
+    };
+    let raw_device = hal_device.raw_device().clone();
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
+    };
+    let resource_desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: width as u64,
+        Height: height,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    };
+    let mut resource = None;
+    unsafe {
+        raw_device
+            .CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_SHARED,
+                &resource_desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut resource,
+            )
+            .expect("shared D3D12 UI texture");
+    }
+    let resource: ID3D12Resource = resource.expect("D3D12 UI resource");
+    let shared_handle = unsafe {
+        raw_device
+            .CreateSharedHandle(&resource, None, 0x10000000, PCWSTR::null())
+            .expect("D3D12 UI shared handle")
+    };
+    let fence = unsafe {
+        raw_device
+            .CreateFence(0, D3D12_FENCE_FLAG_SHARED)
+            .expect("D3D12 shared UI fence")
+    };
+    let shared_fence_handle = unsafe {
+        raw_device
+            .CreateSharedHandle(&fence, None, 0x10000000, PCWSTR::null())
+            .expect("D3D12 UI fence handle")
+    };
+    let hal_queue = unsafe {
+        buffer_renderer
+            .queue()
+            .as_hal::<wgpu_hal::api::Dx12>()
+            .expect("WGPU D3D12 HAL queue")
+    };
+    let raw_queue = hal_queue.as_raw().clone();
+
+    let descriptor = TextureDescriptor {
+        label: Some("Blitz shared UI texture"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    };
+    let hal_texture = unsafe {
+        wgpu_hal::dx12::Device::texture_from_raw(
+            resource.clone(),
+            TextureFormat::Rgba8Unorm,
+            TextureDimension::D2,
+            descriptor.size,
+            1,
+            1,
+        )
+    };
+    let target = unsafe {
+        buffer_renderer
+            .device()
+            .create_texture_from_hal::<wgpu_hal::api::Dx12>(hal_texture, &descriptor)
+    };
+    let target_view = target.create_view(&TextureViewDescriptor::default());
+    let renderer = Renderer::new(
+        buffer_renderer.device(),
+        &RenderTargetConfig {
+            format: TextureFormat::Rgba8Unorm,
+            width,
+            height,
+        },
+    );
+
+    Bridge {
+        width,
+        height,
+        document,
+        buffer_renderer,
+        renderer,
+        resources: Resources::new(),
+        scene: Scene::new_with(width as u16, height as u16, RenderSettings::default()),
+        image_cache: FxHashMap::default(),
+        custom_textures: FxHashMap::default(),
+        target: Some(target),
+        target_view: Some(target_view),
+        shared_handle,
+        shared_fence_handle,
+        fence,
+        raw_device,
+        raw_queue,
+        fence_value: 0,
+        common_state: false,
+        transition_objects: Vec::new(),
+        _resource: resource,
+    }
+}
+
+impl Bridge {
+    fn import_target(&self) -> (wgpu::Texture, TextureView) {
+        let descriptor = TextureDescriptor {
+            label: Some("Blitz shared UI texture"),
+            size: Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        };
+        let hal_texture = unsafe {
+            wgpu_hal::dx12::Device::texture_from_raw(
+                self._resource.clone(),
+                TextureFormat::Rgba8Unorm,
+                TextureDimension::D2,
+                descriptor.size,
+                1,
+                1,
+            )
+        };
+        let target = unsafe {
+            self.buffer_renderer
+                .device()
+                .create_texture_from_hal::<wgpu_hal::api::Dx12>(hal_texture, &descriptor)
+        };
+        let view = target.create_view(&TextureViewDescriptor::default());
+        (target, view)
+    }
+
+    fn transition(&mut self, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) {
+        unsafe {
+            let allocator: ID3D12CommandAllocator = self
+                .raw_device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .expect("D3D12 transition allocator");
+            let list: ID3D12GraphicsCommandList = self
+                .raw_device
+                .CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    &allocator,
+                    None::<&ID3D12PipelineState>,
+                )
+                .expect("D3D12 transition list");
+            let barrier = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::ManuallyDrop::new(Some(self._resource.clone())),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: before,
+                        StateAfter: after,
+                    }),
+                },
+            };
+            list.ResourceBarrier(&[barrier]);
+            list.Close().expect("close D3D12 transition list");
+            let command_list: ID3D12CommandList = list.cast().expect("D3D12 command list");
+            self.raw_queue
+                .ExecuteCommandLists(&[Some(command_list.clone())]);
+            self.transition_objects
+                .push((allocator, list, command_list));
+        }
+    }
+
+    fn render(&mut self) -> f64 {
+        if self.common_state {
+            self.transition(
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            );
+            self.common_state = false;
+        }
+        if self.target.is_none() {
+            let (target, view) = self.import_target();
+            self.target = Some(target);
+            self.target_view = Some(view);
+        }
+        self.scene.reset();
+        let mut encoder =
+            self.buffer_renderer
+                .device()
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("Blitz UI bridge"),
+                });
+        {
+            let image_manager = ImageManager::new(
+                &mut self.renderer,
+                &mut self.resources,
+                self.buffer_renderer.device(),
+                self.buffer_renderer.queue(),
+                &mut encoder,
+                &mut self.image_cache,
+            );
+            let mut painter = VelloHybridScenePainter::new(
+                &mut self.scene,
+                image_manager,
+                &mut self.custom_textures,
+                &self.buffer_renderer.device_handle,
+            );
+            painter.fill(
+                Fill::NonZero,
+                Default::default(),
+                Color::TRANSPARENT,
+                Default::default(),
+                &Rect::new(0.0, 0.0, self.width as f64, self.height as f64),
+            );
+            paint_scene(
+                &mut painter,
+                self.document.as_mut(),
+                1.0,
+                self.width,
+                self.height,
+                0,
+                0,
+            );
+        }
+
+        let start = Instant::now();
+        self.renderer
+            .render(
+                &self.scene,
+                &mut self.resources,
+                self.buffer_renderer.device(),
+                self.buffer_renderer.queue(),
+                &mut encoder,
+                &RenderSize {
+                    width: self.width,
+                    height: self.height,
+                },
+                self.target_view.as_ref().expect("shared UI target view"),
+                &TextureBindings::new(),
+            )
+            .expect("render shared UI texture");
+        self.buffer_renderer.queue().submit([encoder.finish()]);
+        self.buffer_renderer
+            .device()
+            .poll(PollType::wait_indefinitely())
+            .expect("wait for shared UI render");
+        self.transition(
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COMMON,
+        );
+        self.common_state = true;
+        self.fence_value += 1;
+        unsafe {
+            self.raw_queue
+                .Signal(&self.fence, self.fence_value)
+                .expect("signal shared UI fence");
+        }
+        start.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+/// Creates a process-owned UI renderer.
+///
+/// # Safety
+///
+/// `html` and `css` must each reference readable memory for their supplied
+/// lengths and contain valid UTF-8. The returned pointer must only be passed to
+/// this bridge's functions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_create(
+    html: *const c_char,
+    html_len: usize,
+    css: *const c_char,
+    css_len: usize,
+    width: u32,
+    height: u32,
+) -> *mut Bridge {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let html = unsafe { std::slice::from_raw_parts(html.cast::<u8>(), html_len) };
+        let css = unsafe { std::slice::from_raw_parts(css.cast::<u8>(), css_len) };
+        create_bridge(
+            std::str::from_utf8(html).expect("UTF-8 HTML"),
+            std::str::from_utf8(css).expect("UTF-8 CSS"),
+            width,
+            height,
+        )
+    }));
+    result
+        .map(|bridge| Box::into_raw(Box::new(bridge)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns the shared D3D12 texture's NT handle.
+///
+/// # Safety
+///
+/// `bridge` must be null or a live pointer returned by `blitz_ui_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_shared_handle(bridge: *const Bridge) -> isize {
+    if bridge.is_null() {
+        return 0;
+    }
+    unsafe { (*bridge).shared_handle.0 as isize }
+}
+
+/// Returns the shared D3D12 fence's NT handle.
+///
+/// # Safety
+///
+/// `bridge` must be null or a live pointer returned by `blitz_ui_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_fence_handle(bridge: *const Bridge) -> isize {
+    if bridge.is_null() {
+        return 0;
+    }
+    unsafe { (*bridge).shared_fence_handle.0 as isize }
+}
+
+/// Returns the fence value signaled by the latest completed UI submission.
+///
+/// # Safety
+///
+/// `bridge` must be null or a live pointer returned by `blitz_ui_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_fence_value(bridge: *const Bridge) -> u64 {
+    if bridge.is_null() {
+        return 0;
+    }
+    unsafe { (*bridge).fence_value }
+}
+
+/// Renders one UI frame and returns its GPU submission time in milliseconds.
+///
+/// # Safety
+///
+/// `bridge` must be null or a live pointer returned by `blitz_ui_create`, and
+/// the caller must provide exclusive access for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_render(bridge: *mut Bridge) -> f64 {
+    if bridge.is_null() {
+        return -1.0;
+    }
+    catch_unwind(AssertUnwindSafe(|| unsafe { (*bridge).render() })).unwrap_or(-1.0)
+}
+
+/// Closes exported kernel handles and retires the process-owned bridge.
+///
+/// # Safety
+///
+/// `bridge` must be null or a pointer returned by `blitz_ui_create` that has
+/// not previously been passed to this function. The host must release all
+/// D3D11 and EGL views of the shared texture before this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_destroy(bridge: *mut Bridge) {
+    if bridge.is_null() {
+        return;
+    }
+    // The runtime owns one bridge for its process lifetime. WGPU 29 currently
+    // faults while dropping a foreign DX12 texture graph, so close the shared
+    // kernel handles and retain GPU objects until normal process teardown.
+    let mut bridge = unsafe { Box::from_raw(bridge) };
+    unsafe {
+        let _ = CloseHandle(bridge.shared_handle);
+        let _ = CloseHandle(bridge.shared_fence_handle);
+    }
+    bridge.shared_handle = HANDLE::default();
+    bridge.shared_fence_handle = HANDLE::default();
+    std::mem::forget(bridge);
+}
