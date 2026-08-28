@@ -238,6 +238,20 @@ fn create_bridge(html: &str, css: &str, width: u32, height: u32) -> Bridge {
 }
 
 impl Bridge {
+    fn resolve_if_dirty(&mut self) {
+        if self.dirty {
+            self.document.as_mut().resolve(0.0);
+            self.dirty = false;
+        }
+    }
+
+    fn get_bounds_by_id(&mut self, id: &str) -> Option<[f64; 4]> {
+        self.resolve_if_dirty();
+        let node_id = self.document.as_mut().get_element_by_id(id)?;
+        let bounds = self.document.as_mut().get_client_bounding_rect(node_id)?;
+        Some([bounds.x, bounds.y, bounds.width, bounds.height])
+    }
+
     fn create_element(&mut self, tag_name: &str) -> u64 {
         let node_id = {
             let mut mutator = self.document.as_mut().mutate();
@@ -437,10 +451,7 @@ impl Bridge {
     }
 
     fn render(&mut self) -> f64 {
-        if self.dirty {
-            self.document.as_mut().resolve(0.0);
-            self.dirty = false;
-        }
+        self.resolve_if_dirty();
         if self.common_state {
             self.transition(
                 D3D12_RESOURCE_STATE_COMMON,
@@ -597,6 +608,33 @@ pub unsafe extern "C" fn blitz_ui_fence_value(bridge: *const Bridge) -> u64 {
         return 0;
     }
     unsafe { (*bridge).fence_value }
+}
+
+/// Writes `[x, y, width, height]` viewport coordinates for an element ID.
+///
+/// # Safety
+///
+/// `bridge` must be live. `id` must reference readable UTF-8 memory for its
+/// supplied length, and `output` must reference four writable `f64` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_get_bounds_by_id(
+    bridge: *mut Bridge,
+    id: *const c_char,
+    id_len: usize,
+    output: *mut f64,
+) -> bool {
+    if bridge.is_null() || id.is_null() || output.is_null() {
+        return false;
+    }
+    let id = unsafe { std::slice::from_raw_parts(id.cast::<u8>(), id_len) };
+    let Ok(id) = std::str::from_utf8(id) else {
+        return false;
+    };
+    let Some(bounds) = (unsafe { (*bridge).get_bounds_by_id(id) }) else {
+        return false;
+    };
+    unsafe { std::ptr::copy_nonoverlapping(bounds.as_ptr(), output, bounds.len()) };
+    true
 }
 
 /// Creates a detached HTML element and returns its bridge-local handle.

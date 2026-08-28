@@ -21,7 +21,8 @@ The output library is `target/release/blitz_ui_bridge.dll`.
 4. Mirror text, attributes, parsed `innerHTML`, and style updates with the `blitz_ui_set_*_by_id()` functions. Runtime-created nodes use the `create`, `append`, `set_node_*`, and `remove_node` handle APIs.
 5. Call `blitz_ui_render()` when the UI is dirty.
 6. Wait for `blitz_ui_fence_value()` before sampling the texture.
-7. Composite the premultiplied-alpha texture before presentation.
+7. Query visible root bounds with `blitz_ui_get_bounds_by_id()`.
+8. Composite only those premultiplied-alpha texture rectangles before presentation.
 
 The renderer transitions the shared texture from D3D12 render-target state to common state before signaling the fence. It restores render-target state on the next UI frame.
 

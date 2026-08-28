@@ -27,6 +27,11 @@ BLITZ_UI_API BlitzUiBridge *blitz_ui_create(
 BLITZ_UI_API intptr_t blitz_ui_shared_handle(const BlitzUiBridge *bridge);
 BLITZ_UI_API intptr_t blitz_ui_fence_handle(const BlitzUiBridge *bridge);
 BLITZ_UI_API uint64_t blitz_ui_fence_value(const BlitzUiBridge *bridge);
+BLITZ_UI_API bool blitz_ui_get_bounds_by_id(
+    BlitzUiBridge *bridge,
+    const char *id,
+    size_t id_len,
+    double output[4]);
 BLITZ_UI_API uint64_t blitz_ui_create_element(
     BlitzUiBridge *bridge,
     const char *tag_name,
