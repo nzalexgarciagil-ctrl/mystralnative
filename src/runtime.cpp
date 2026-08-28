@@ -474,6 +474,27 @@ public:
             std::cerr << "[Mystral] Failed to initialize WebGPU bindings" << std::endl;
             return false;
         }
+#ifdef MYSTRAL_HAS_LEXBOR
+        if (const char* htmlDocumentPath = std::getenv("MYSTRAL_HTML_DOCUMENT")) {
+            std::vector<uint8_t> htmlBytes;
+            if (!vfs::readEmbeddedFile(htmlDocumentPath, htmlBytes)) {
+                std::ifstream htmlFile(htmlDocumentPath, std::ios::binary);
+                if (!htmlFile) {
+                    std::cerr << "[Mystral] Failed to open HTML document: "
+                              << htmlDocumentPath << std::endl;
+                    return false;
+                }
+                htmlBytes.assign(std::istreambuf_iterator<char>(htmlFile),
+                                 std::istreambuf_iterator<char>());
+            }
+            const std::string html(htmlBytes.begin(), htmlBytes.end());
+            if (!dom::installDocument(jsEngine_.get(), html, config_.debug)) {
+                std::cerr << "[Mystral] Failed to install HTML document: "
+                          << htmlDocumentPath << std::endl;
+                return false;
+            }
+        }
+#endif
         setupImage();
 
         // In no-SDL mode, set the offscreen texture for headless rendering
@@ -2100,7 +2121,7 @@ class Response {
     }
 
     async blob() {
-        return new Blob([this._data]);
+        return new Blob([this._data], { type: this.headers.get('content-type') || '' });
     }
 }
 
@@ -2151,6 +2172,48 @@ async function fetch(input, options = {}) {
     const abortError = () => (signal && signal.reason !== undefined ? signal.reason : new Error('AbortError'));
     if (signal && signal.aborted) {
         return Promise.reject(abortError());
+    }
+
+    // data: URLs - RFC 2397 inline resources. Decode percent escapes as raw
+    // octets rather than through decodeURIComponent, which rejects non-UTF-8
+    // byte sequences such as %FF.
+    if (url.startsWith('data:')) {
+        const comma = url.indexOf(',');
+        if (comma < 0) throw new TypeError('Malformed data URL');
+        const metadata = url.slice(5, comma);
+        const payload = url.slice(comma + 1);
+        const metadataParts = metadata.split(';');
+        const base64 = metadataParts.some(part => part.toLowerCase() === 'base64');
+        const mediaTypeParts = metadataParts.filter(part => part.toLowerCase() !== 'base64');
+        const mediaType = mediaTypeParts.join(';') || 'text/plain;charset=US-ASCII';
+
+        const percentDecoded = [];
+        for (let index = 0; index < payload.length; ++index) {
+            if (payload[index] === '%' && /^[0-9a-fA-F]{2}$/.test(payload.slice(index + 1, index + 3))) {
+                percentDecoded.push(parseInt(payload.slice(index + 1, index + 3), 16));
+                index += 2;
+                continue;
+            }
+            const codePoint = payload.codePointAt(index);
+            const encoded = new TextEncoder().encode(String.fromCodePoint(codePoint));
+            percentDecoded.push(...encoded);
+            if (codePoint > 0xFFFF) ++index;
+        }
+
+        let data;
+        if (base64) {
+            let encoded = '';
+            for (const byte of percentDecoded) encoded += String.fromCharCode(byte);
+            const decoded = atob(encoded);
+            data = new Uint8Array(decoded.length);
+            for (let index = 0; index < decoded.length; ++index) data[index] = decoded.charCodeAt(index);
+        } else {
+            data = new Uint8Array(percentDecoded);
+        }
+        return new Response(data.buffer, {
+            ok: true, status: 200, statusText: 'OK', url,
+            headers: { 'content-type': mediaType }
+        });
     }
 
     // blob: URLs - created via URL.createObjectURL(). Three.js GLTFLoader uses

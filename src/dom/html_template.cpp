@@ -71,6 +71,40 @@ std::unique_ptr<ParsedNode> copyNode(lxb_dom_node_t *node) {
 } // namespace
 #endif
 
+std::unique_ptr<ParsedNode> parseHTMLDocument(const std::string &html,
+                                              std::string &error) {
+#ifdef MYSTRAL_HAS_LEXBOR
+  lxb_html_document_t *document = lxb_html_document_create();
+  if (!document) {
+    error = "Failed to create Lexbor HTML document";
+    return nullptr;
+  }
+
+  const lxb_status_t status = lxb_html_document_parse(
+      document, reinterpret_cast<const lxb_char_t *>(html.data()), html.size());
+  if (status != LXB_STATUS_OK) {
+    error = "Failed to parse Lexbor HTML document";
+    lxb_html_document_destroy(document);
+    return nullptr;
+  }
+
+  lxb_dom_element_t *documentElement =
+      lxb_dom_document_element(&document->dom_document);
+  auto result = documentElement
+                    ? copyNode(lxb_dom_interface_node(documentElement))
+                    : nullptr;
+  lxb_html_document_destroy(document);
+  if (!result) {
+    error = "Failed to copy parsed HTML document tree";
+  }
+  return result;
+#else
+  (void)html;
+  error = "Lexbor HTML parsing is not enabled";
+  return nullptr;
+#endif
+}
+
 std::unique_ptr<ParsedNode> parseHTMLTemplate(const std::string &html,
                                               std::string &error) {
 #ifdef MYSTRAL_HAS_LEXBOR

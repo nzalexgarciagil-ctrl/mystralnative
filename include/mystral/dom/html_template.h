@@ -24,5 +24,7 @@ struct ParsedNode {
 
 std::unique_ptr<ParsedNode> parseHTMLTemplate(const std::string &html,
                                               std::string &error);
+std::unique_ptr<ParsedNode> parseHTMLDocument(const std::string &html,
+                                              std::string &error);
 
 } // namespace mystral::dom

@@ -89,6 +89,29 @@ bool initBindings(js::Engine *engine, bool debug) {
   g_debug = debug;
 
   engine->setGlobalProperty(
+      "__parseHTMLDocument",
+      engine->newFunction(
+          "__parseHTMLDocument",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            const std::string html =
+                args.empty() ? "" : g_engine->toString(args[0]);
+            std::string error;
+            auto tree = parseHTMLDocument(html, error);
+            if (!tree) {
+              g_engine->throwException(error.c_str());
+              return g_engine->newNull();
+            }
+
+            auto root = createJSNode(*tree, g_engine->newNull());
+            auto hydrate =
+                g_engine->getGlobalProperty("__mystralHydrateDOMTree");
+            if (g_engine->isFunction(hydrate)) {
+              return g_engine->call(hydrate, g_engine->newUndefined(), {root});
+            }
+            return root;
+          }));
+
+  engine->setGlobalProperty(
       "__parseHTMLTemplate",
       engine->newFunction(
           "__parseHTMLTemplate",
@@ -533,6 +556,125 @@ globalThis.__mystralSetTemplatePrototype = value => {
     value.content ||= __parseHTMLTemplate('');
     return value;
 };
+
+const walkDOMTree = (root, visitor) => {
+    const results = [];
+    const visit = node => {
+        if (!node) return;
+        if (visitor(node)) results.push(node);
+        for (const child of node.childNodes || []) visit(child);
+    };
+    visit(root);
+    return results;
+};
+
+const textContentOf = node => {
+    if (!node) return '';
+    if (node.nodeType === 3 || node.nodeType === 8) return String(node.data || '');
+    return (node.childNodes || []).map(textContentOf).join('');
+};
+
+globalThis.__mystralInstallHTMLDocument = html => {
+    const root = __parseHTMLDocument(String(html));
+    if (!root || String(root.tagName).toUpperCase() !== 'HTML') return false;
+
+    const head = root.children.find(node => String(node.tagName).toUpperCase() === 'HEAD') || null;
+    const body = root.children.find(node => String(node.tagName).toUpperCase() === 'BODY') || null;
+    if (!head || !body) return false;
+
+    const canvases = walkDOMTree(root, node =>
+        node.nodeType === 1 && String(node.tagName).toUpperCase() === 'CANVAS');
+    for (let index = 0; index < canvases.length; ++index) {
+        const parsedCanvas = canvases[index];
+        const replacement = index === 0 && globalThis.canvas
+            ? globalThis.canvas
+            : document.createElement('canvas');
+        replacement.nodeType ||= 1;
+        replacement.nodeName ||= 'CANVAS';
+        replacement.tagName ||= 'CANVAS';
+        replacement.localName ||= 'canvas';
+        replacement.attributes ||= {};
+        replacement.childNodes ||= [];
+        replacement.children ||= [];
+        replacement.dataset ||= {};
+        replacement.style ||= {};
+        replacement.style.setProperty ||= function(name, value) {
+            this[String(name)] = String(value);
+        };
+        replacement.style.removeProperty ||= function(name) {
+            const key = String(name);
+            const previous = this[key] || '';
+            delete this[key];
+            return previous;
+        };
+        replacement.style.getPropertyValue ||= function(name) {
+            return this[String(name)] || '';
+        };
+        for (const [name, value] of Object.entries(parsedCanvas.attributes || {})) {
+            replacement.attributes[name] = String(value);
+            if (name === 'id') replacement.id = String(value);
+            else if (name === 'class') replacement.className = String(value);
+            else if (name === 'style') {
+                for (const declaration of String(value).split(';')) {
+                    const colon = declaration.indexOf(':');
+                    if (colon > 0) {
+                        replacement.style.setProperty(
+                            declaration.slice(0, colon).trim(),
+                            declaration.slice(colon + 1).trim());
+                    }
+                }
+            } else replacement[name] = String(value);
+        }
+        const parent = parsedCanvas.parentNode;
+        replacement.parentNode = parent;
+        if (parent?.childNodes) {
+            const childIndex = parent.childNodes.indexOf(parsedCanvas);
+            if (childIndex >= 0) parent.childNodes[childIndex] = replacement;
+        }
+        if (parent?.children) {
+            const elementIndex = parent.children.indexOf(parsedCanvas);
+            if (elementIndex >= 0) parent.children[elementIndex] = replacement;
+        }
+        if (replacement.id &&
+            (!(replacement.id in globalThis) || globalThis[replacement.id] === parsedCanvas)) {
+            globalThis[replacement.id] = replacement;
+        }
+    }
+
+    document.documentElement = root;
+    document.head = head;
+    document.body = body;
+    document.getElementById = id => {
+        const value = String(id);
+        return walkDOMTree(root, node => String(node.id || node.attributes?.id || '') === value)[0] || null;
+    };
+    document.getElementsByTagName = tagName => {
+        const tag = String(tagName || '*').toUpperCase();
+        return walkDOMTree(root, node => node.nodeType === 1 &&
+            (tag === '*' || String(node.tagName || node.nodeName).toUpperCase() === tag));
+    };
+    document.getElementsByClassName = className => {
+        const value = String(className);
+        return walkDOMTree(root, node => node.nodeType === 1 &&
+            String(node.className || node.attributes?.class || '').split(/\s+/).includes(value));
+    };
+    document.querySelectorAll = selector => {
+        const value = String(selector);
+        if (value.startsWith('#')) {
+            const element = document.getElementById(value.slice(1));
+            return element ? [element] : [];
+        }
+        if (value.startsWith('.')) return document.getElementsByClassName(value.slice(1));
+        return document.getElementsByTagName(value);
+    };
+    document.querySelector = selector => document.querySelectorAll(selector)[0] || null;
+    document.scripts = document.getElementsByTagName('script');
+    document.currentScript = null;
+    document.title = textContentOf(document.getElementsByTagName('title')[0]);
+    document.readyState = 'loading';
+    document.activeElement ||= body;
+    return true;
+};
 )JS",
                                               "<dom-bindings>");
 
@@ -540,6 +682,24 @@ globalThis.__mystralSetTemplatePrototype = value => {
     std::cout << "[DOM] Lexbor HTML template bindings initialized" << std::endl;
   }
   return initialized;
+}
+
+bool installDocument(js::Engine *engine, const std::string &html, bool debug) {
+  if (!engine) {
+    return false;
+  }
+  auto installer = engine->getGlobalProperty("__mystralInstallHTMLDocument");
+  if (!engine->isFunction(installer)) {
+    return false;
+  }
+  auto result = engine->call(installer, engine->newUndefined(),
+                             {engine->newString(html.c_str())});
+  const bool installed = engine->toBoolean(result);
+  if (debug && installed) {
+    std::cout << "[DOM] Installed HTML document (" << html.size()
+              << " bytes)" << std::endl;
+  }
+  return installed;
 }
 
 } // namespace mystral::dom
