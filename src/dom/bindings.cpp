@@ -147,7 +147,7 @@ const cloneDOMNode = (node, deep = false) => {
     }
     return installDOMMethods(clone);
 };
-
+)JS" R"JS(
 const installDOMMethods = node => {
     Object.setPrototypeOf(node, nodePrototypeFor(node));
     node.childNodes ||= [];
@@ -156,6 +156,82 @@ const installDOMMethods = node => {
     Object.defineProperty(node, '__mystralDomInstalled', { value: true });
     const bridgeId = () => String(node.id || node.attributes?.id || '');
     const bridgeHandle = () => Number(node.__blitzHandle || 0);
+    node.ownerDocument = document;
+    node.getRootNode = function() {
+        let root = this;
+        while (root.parentNode) root = root.parentNode;
+        return root === document.documentElement || root === document.body ? document : root;
+    };
+    const matchesSelector = (candidate, selector) => {
+        if (!candidate || candidate.nodeType !== 1) return false;
+        selector = String(selector).trim();
+        if (selector.startsWith('#')) return String(candidate.id || '') === selector.slice(1);
+        if (selector.startsWith('.')) return candidate.classList?.contains(selector.slice(1)) || false;
+        return String(candidate.tagName || candidate.nodeName || '').toLowerCase() === selector.toLowerCase();
+    };
+    node.matches = function(selector) { return matchesSelector(this, selector); };
+    node.querySelectorAll = function(selector) {
+        const matches = [];
+        const visit = candidate => {
+            for (const child of candidate.childNodes || []) {
+                if (matchesSelector(child, selector)) matches.push(child);
+                visit(child);
+            }
+        };
+        visit(this);
+        return matches;
+    };
+    node.querySelector = function(selector) { return this.querySelectorAll(selector)[0] || null; };
+    node.contains = function(candidate) {
+        for (let current = candidate; current; current = current.parentNode) {
+            if (current === this) return true;
+        }
+        return false;
+    };
+    const eventListeners = new Map();
+    node.addEventListener = function(type, callback, options) {
+        if (typeof callback !== 'function' && typeof callback?.handleEvent !== 'function') return;
+        type = String(type);
+        const listeners = eventListeners.get(type) || [];
+        if (!listeners.some(listener => listener.callback === callback)) {
+            listeners.push({ callback, once: Boolean(typeof options === 'object' && options?.once) });
+            eventListeners.set(type, listeners);
+        }
+    };
+    node.removeEventListener = function(type, callback) {
+        type = String(type);
+        const listeners = eventListeners.get(type) || [];
+        eventListeners.set(type, listeners.filter(listener => listener.callback !== callback));
+    };
+    node.dispatchEvent = function(event) {
+        if (!event || !event.type) throw new TypeError('Event with a type is required');
+        try { Object.defineProperty(event, 'target', { configurable: true, value: event.target || this }); } catch (_) {}
+        try { Object.defineProperty(event, 'currentTarget', { configurable: true, value: this }); } catch (_) {}
+        const listeners = [...(eventListeners.get(String(event.type)) || [])];
+        for (const listener of listeners) {
+            if (typeof listener.callback === 'function') listener.callback.call(this, event);
+            else listener.callback.handleEvent(event);
+            if (listener.once) this.removeEventListener(event.type, listener.callback);
+            if (event.cancelImmediate) break;
+        }
+        const handler = this[`on${event.type}`];
+        if (!event.cancelImmediate && typeof handler === 'function') handler.call(this, event);
+        if (event.bubbles && !event.cancelBubble && this.parentNode?.dispatchEvent) {
+            this.parentNode.dispatchEvent(event);
+        }
+        return !event.defaultPrevented;
+    };
+    node.click = function() {
+        const event = typeof MouseEvent === 'function'
+            ? new MouseEvent('click', { bubbles: true, cancelable: true })
+            : { type: 'click', bubbles: true, cancelable: true };
+        return this.dispatchEvent(event);
+    };
+    node.focus = function() { document.activeElement = this; this.dispatchEvent({ type: 'focus' }); };
+    node.blur = function() {
+        if (document.activeElement === this) document.activeElement = null;
+        this.dispatchEvent({ type: 'blur' });
+    };
     node.appendChild = function(child) {
         if (!child) return child;
         if (child.parentNode?.removeChild) {
@@ -269,6 +345,38 @@ const installDOMMethods = node => {
             get() { return currentClass; },
             set(value) { this.setAttribute('class', value); }
         });
+        const classTokens = () => currentClass.trim() ? currentClass.trim().split(/\s+/) : [];
+        node.classList = {
+            add(...tokens) {
+                const next = new Set(classTokens());
+                for (const token of tokens) next.add(String(token));
+                node.className = [...next].join(' ');
+            },
+            remove(...tokens) {
+                const removed = new Set(tokens.map(String));
+                node.className = classTokens().filter(token => !removed.has(token)).join(' ');
+            },
+            toggle(token, force) {
+                token = String(token);
+                const contains = this.contains(token);
+                const shouldContain = force === undefined ? !contains : Boolean(force);
+                if (shouldContain && !contains) this.add(token);
+                else if (!shouldContain && contains) this.remove(token);
+                return shouldContain;
+            },
+            contains(token) { return classTokens().includes(String(token)); },
+            replace(oldToken, newToken) {
+                if (!this.contains(oldToken)) return false;
+                this.remove(oldToken);
+                this.add(newToken);
+                return true;
+            },
+            item(index) { return classTokens()[Number(index)] || null; },
+            get length() { return classTokens().length; },
+            get value() { return currentClass; },
+            toString() { return currentClass; },
+            [Symbol.iterator]() { return classTokens()[Symbol.iterator](); }
+        };
         let currentText = String(node.textContent || '');
         Object.defineProperty(node, 'textContent', {
             configurable: true,
@@ -289,6 +397,10 @@ const installDOMMethods = node => {
             set(value) {
                 currentHtml = String(value);
                 node.__innerHTML = currentHtml;
+                const fragment = __parseHTMLTemplate(currentHtml);
+                node.childNodes = [...(fragment?.childNodes || [])];
+                node.children = node.childNodes.filter(child => child.nodeType === 1);
+                for (const child of node.childNodes) child.parentNode = node;
                 if (bridgeHandle() && typeof __blitzUiSetNodeInnerHtml === 'function') {
                     __blitzUiSetNodeInnerHtml(bridgeHandle(), currentHtml);
                 } else if (bridgeId() && typeof __blitzUiSetInnerHtmlById === 'function') {
@@ -333,6 +445,54 @@ const installDOMMethods = node => {
 };
 
 globalThis.__mystralHydrateDOMTree = installDOMMethods;
+)JS" R"JS(
+document.createTextNode ||= value => installDOMMethods({
+    nodeType: 3,
+    nodeName: '#text',
+    data: String(value),
+    nodeValue: String(value),
+    textContent: String(value),
+    childNodes: [],
+    children: [],
+    parentNode: null
+});
+document.createComment ||= value => installDOMMethods({
+    nodeType: 8,
+    nodeName: '#comment',
+    data: String(value),
+    nodeValue: String(value),
+    textContent: String(value),
+    childNodes: [],
+    children: [],
+    parentNode: null
+});
+document.createDocumentFragment ||= () => installDOMMethods({
+    nodeType: 11,
+    nodeName: '#document-fragment',
+    childNodes: [],
+    children: [],
+    parentNode: null
+});
+document.importNode ||= (node, deep = false) => node.cloneNode(Boolean(deep));
+
+if (!Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild')) {
+    Object.defineProperties(Node.prototype, {
+        firstChild: { get() { return this.childNodes?.[0] || null; } },
+        lastChild: { get() { return this.childNodes?.[this.childNodes.length - 1] || null; } },
+        nextSibling: { get() {
+            const siblings = this.parentNode?.childNodes || [];
+            const index = siblings.indexOf(this);
+            return index >= 0 ? siblings[index + 1] || null : null;
+        } },
+        previousSibling: { get() {
+            const siblings = this.parentNode?.childNodes || [];
+            const index = siblings.indexOf(this);
+            return index > 0 ? siblings[index - 1] : null;
+        } },
+        firstElementChild: { get() { return this.children?.[0] || null; } },
+        lastElementChild: { get() { return this.children?.[this.children.length - 1] || null; } }
+    });
+}
 
 if (typeof globalThis.HTMLTemplateElement === 'undefined') {
     globalThis.HTMLTemplateElement = class HTMLTemplateElement extends HTMLElement {

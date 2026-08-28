@@ -771,6 +771,31 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
                 })
             );
 
+            if (normalizedTag == "iframe") {
+                auto frameDocument = g_engine->newObject();
+                g_engine->setProperty(frameDocument, "F",
+                    g_engine->getGlobalProperty("Object"));
+                for (const char* method : {"open", "write", "close"}) {
+                    g_engine->setProperty(frameDocument, method,
+                        g_engine->newFunction(method, [](void*, const std::vector<js::JSValueHandle>&) {
+                            return g_engine->newUndefined();
+                        }));
+                }
+
+                auto frameWindow = g_engine->newObject();
+                g_engine->setProperty(frameWindow, "document", frameDocument);
+                for (const char* name : {"Object", "Function", "Array", "Error",
+                                         "TypeError", "Promise", "Map", "Set",
+                                         "WeakMap", "WeakSet"}) {
+                    g_engine->setProperty(frameWindow, name,
+                        g_engine->getGlobalProperty(name));
+                }
+                g_engine->setProperty(frameDocument, "defaultView", frameWindow);
+                g_engine->setProperty(element, "contentWindow", frameWindow);
+                g_engine->setProperty(element, "contentDocument", frameDocument);
+                g_engine->setProperty(element, "src", g_engine->newString(""));
+            }
+
             // Special handling for canvas elements - add Canvas 2D support
             if (tagName == "canvas" || tagName == "CANVAS") {
                 // Create OffscreenCanvas struct to store state
@@ -1098,11 +1123,17 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
             g_engine->setProperty(comment, "nodeType", g_engine->newNumber(8));
             g_engine->setProperty(comment, "data", g_engine->newString(text.c_str()));
             g_engine->setProperty(comment, "textContent", g_engine->newString(text.c_str()));
-            g_engine->setProperty(comment, "remove",
-                g_engine->newFunction("remove", [](void* c, const std::vector<js::JSValueHandle>& a) {
-                    return g_engine->newUndefined();
-                })
-            );
+            g_engine->setProperty(comment, "nodeName", g_engine->newString("#comment"));
+            g_engine->setProperty(comment, "nodeValue", g_engine->newString(text.c_str()));
+            g_engine->setProperty(comment, "childNodes", g_engine->newArray(0));
+            g_engine->setProperty(comment, "children", g_engine->newArray(0));
+            g_engine->setProperty(comment, "parentNode", g_engine->newNull());
+#ifdef MYSTRAL_HAS_LEXBOR
+            auto hydrate = g_engine->getGlobalProperty("__mystralHydrateDOMTree");
+            if (g_engine->isFunction(hydrate)) {
+                comment = g_engine->call(hydrate, g_engine->newUndefined(), {comment});
+            }
+#endif
             return comment;
         })
     );
@@ -1110,13 +1141,16 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
         engine->newFunction("createDocumentFragment", [](void* ctx, const std::vector<js::JSValueHandle>& args) {
             auto fragment = g_engine->newObject();
             g_engine->setProperty(fragment, "nodeType", g_engine->newNumber(11));
+            g_engine->setProperty(fragment, "nodeName", g_engine->newString("#document-fragment"));
             g_engine->setProperty(fragment, "childNodes", g_engine->newArray(0));
             g_engine->setProperty(fragment, "children", g_engine->newArray(0));
-            g_engine->setProperty(fragment, "append",
-                g_engine->newFunction("append", [](void* c, const std::vector<js::JSValueHandle>& a) {
-                    return g_engine->newUndefined();
-                })
-            );
+            g_engine->setProperty(fragment, "parentNode", g_engine->newNull());
+#ifdef MYSTRAL_HAS_LEXBOR
+            auto hydrate = g_engine->getGlobalProperty("__mystralHydrateDOMTree");
+            if (g_engine->isFunction(hydrate)) {
+                fragment = g_engine->call(hydrate, g_engine->newUndefined(), {fragment});
+            }
+#endif
             return fragment;
         })
     );

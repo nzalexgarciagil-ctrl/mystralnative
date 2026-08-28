@@ -4351,6 +4351,34 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                         getContext: function(type) { return null; }
                     });
                 }
+                if (normalized === 'iframe') {
+                    const frameDocument = {
+                        F: Object,
+                        open() {},
+                        write(source) {
+                            if (String(source).includes('document.F=Object')) this.F = Object;
+                        },
+                        close() {}
+                    };
+                    const contentWindow = {
+                        document: frameDocument,
+                        Object,
+                        Function,
+                        Array,
+                        Error,
+                        TypeError,
+                        Promise,
+                        Map,
+                        Set,
+                        WeakMap,
+                        WeakSet
+                    };
+                    return createDOMElement('iframe', {
+                        contentWindow,
+                        contentDocument: frameDocument,
+                        src: ''
+                    });
+                }
                 if (normalized === 'script') {
                     return createDOMElement('script', {
                         src: '',
