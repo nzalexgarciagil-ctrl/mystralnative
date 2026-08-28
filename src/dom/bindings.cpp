@@ -141,6 +141,104 @@ if (typeof globalThis.HTMLElement === 'undefined') globalThis.HTMLElement = clas
 if (typeof globalThis.Text === 'undefined') globalThis.Text = class Text extends Node {};
 if (typeof globalThis.Comment === 'undefined') globalThis.Comment = class Comment extends Node {};
 if (typeof globalThis.DocumentFragment === 'undefined') globalThis.DocumentFragment = class DocumentFragment extends Node {};
+if (typeof globalThis.Event === 'undefined') {
+    globalThis.Event = class Event {
+        constructor(type, init = {}) {
+            this.type = String(type);
+            this.bubbles = Boolean(init.bubbles);
+            this.cancelable = Boolean(init.cancelable);
+            this.composed = Boolean(init.composed);
+            this.defaultPrevented = false;
+            this.cancelBubble = false;
+            this.cancelImmediate = false;
+            this.target = null;
+            this.currentTarget = null;
+            this.timeStamp = performance.now();
+        }
+        preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+        stopPropagation() { this.cancelBubble = true; }
+        stopImmediatePropagation() { this.cancelBubble = true; this.cancelImmediate = true; }
+    };
+}
+if (typeof globalThis.CustomEvent === 'undefined') {
+    globalThis.CustomEvent = class CustomEvent extends Event {
+        constructor(type, init = {}) {
+            super(type, init);
+            this.detail = init.detail === undefined ? null : init.detail;
+        }
+    };
+}
+
+const activeMutationObservers = new Set();
+const isObservedDescendant = (target, observedTarget) => {
+    for (let current = target; current; current = current.parentNode) {
+        if (current === observedTarget) return true;
+    }
+    return false;
+};
+const queueDOMMutation = record => {
+    for (const observer of activeMutationObservers) {
+        for (const registration of observer._registrations) {
+            const options = registration.options;
+            if (record.target !== registration.target &&
+                !(options.subtree && isObservedDescendant(record.target, registration.target))) continue;
+            if (record.type === 'attributes' && !options.attributes) continue;
+            if (record.type === 'childList' && !options.childList) continue;
+            if (record.type === 'characterData' && !options.characterData) continue;
+            if (record.type === 'attributes' && options.attributeFilter &&
+                !options.attributeFilter.map(String).includes(record.attributeName)) continue;
+            observer._records.push({
+                addedNodes: [], removedNodes: [], previousSibling: null, nextSibling: null,
+                attributeName: null, attributeNamespace: null, oldValue: null,
+                ...record,
+                oldValue: (record.type === 'attributes' && options.attributeOldValue) ||
+                          (record.type === 'characterData' && options.characterDataOldValue)
+                    ? record.oldValue : null
+            });
+            observer._schedule();
+            break;
+        }
+    }
+};
+if (typeof globalThis.MutationObserver === 'undefined') {
+    globalThis.MutationObserver = class MutationObserver {
+        constructor(callback) {
+            if (typeof callback !== 'function') throw new TypeError('MutationObserver callback must be a function');
+            this._callback = callback;
+            this._registrations = [];
+            this._records = [];
+            this._scheduled = false;
+        }
+        observe(target, options = {}) {
+            if (!target || typeof target !== 'object') throw new TypeError('MutationObserver target must be a Node');
+            options = { ...options };
+            if (options.attributeOldValue || options.attributeFilter) options.attributes ??= true;
+            if (options.characterDataOldValue) options.characterData ??= true;
+            if (!options.attributes && !options.childList && !options.characterData) {
+                throw new TypeError('MutationObserver options must enable at least one mutation type');
+            }
+            const existing = this._registrations.find(entry => entry.target === target);
+            if (existing) existing.options = options;
+            else this._registrations.push({ target, options });
+            activeMutationObservers.add(this);
+        }
+        disconnect() {
+            this._registrations.length = 0;
+            this._records.length = 0;
+            activeMutationObservers.delete(this);
+        }
+        takeRecords() { return this._records.splice(0); }
+        _schedule() {
+            if (this._scheduled) return;
+            this._scheduled = true;
+            Promise.resolve().then(() => {
+                this._scheduled = false;
+                const records = this.takeRecords();
+                if (records.length) this._callback(records, this);
+            });
+        }
+    };
+}
 
 const nodePrototypeFor = node => {
     if (node.nodeType === 1) return HTMLElement.prototype;
@@ -275,10 +373,15 @@ const installDOMMethods = node => {
             child.parentNode.removeChild(child);
             child.__blitzMoving = false;
         }
+        const previousSibling = this.childNodes[this.childNodes.length - 1] || null;
         child.parentNode = this;
         this.childNodes.push(child);
         if (child.nodeType === 1) this.children.push(child);
         exposeNamedElement(child);
+        queueDOMMutation({
+            type: 'childList', target: this, addedNodes: [child], removedNodes: [],
+            previousSibling, nextSibling: null
+        });
         const parentId = String(this.id || this.attributes?.id || '');
         if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
             __blitzUiAppendNodeById(parentId, child.__blitzHandle);
@@ -295,9 +398,14 @@ const installDOMMethods = node => {
             child.parentNode.removeChild(child);
             child.__blitzMoving = false;
         }
+        const previousSibling = this.childNodes[index - 1] || null;
         child.parentNode = this;
         this.childNodes.splice(index, 0, child);
         exposeNamedElement(child);
+        queueDOMMutation({
+            type: 'childList', target: this, addedNodes: [child], removedNodes: [],
+            previousSibling, nextSibling: reference
+        });
         if (child.nodeType === 1) {
             const elementIndex = this.childNodes.slice(0, index).filter(node => node.nodeType === 1).length;
             this.children.splice(elementIndex, 0, child);
@@ -313,6 +421,9 @@ const installDOMMethods = node => {
         return child;
     };
     node.removeChild = function(child) {
+        const index = this.childNodes.indexOf(child);
+        const previousSibling = index > 0 ? this.childNodes[index - 1] : null;
+        const nextSibling = index >= 0 ? this.childNodes[index + 1] || null : null;
         this.childNodes = this.childNodes.filter(value => value !== child);
         this.children = this.children.filter(value => value !== child);
         if (child && !child.__blitzMoving && child.__blitzHandle && typeof __blitzUiRemoveNode === 'function') {
@@ -322,6 +433,12 @@ const installDOMMethods = node => {
         if (child) {
             hideNamedElement(child);
             child.parentNode = null;
+            if (index >= 0) {
+                queueDOMMutation({
+                    type: 'childList', target: this, addedNodes: [], removedNodes: [child],
+                    previousSibling, nextSibling
+                });
+            }
         }
         return child;
     };
@@ -345,6 +462,55 @@ const installDOMMethods = node => {
         for (const value of nodes) parent.insertBefore(value, this);
         parent.removeChild(this);
     };
+    if (node.nodeType === 3 || node.nodeType === 8) {
+        let currentData = String(node.data || '');
+        Object.defineProperty(node, 'data', {
+            configurable: true,
+            get() { return currentData; },
+            set(value) {
+                const oldValue = currentData;
+                currentData = String(value);
+                queueDOMMutation({ type: 'characterData', target: node, oldValue });
+            }
+        });
+        Object.defineProperty(node, 'nodeValue', {
+            configurable: true,
+            get() { return currentData; },
+            set(value) { node.data = value; }
+        });
+        Object.defineProperty(node, 'textContent', {
+            configurable: true,
+            get() { return currentData; },
+            set(value) { node.data = value; }
+        });
+    }
+)JS" R"JS(
+    node.insertAdjacentElement = function(position, element) {
+        position = String(position).toLowerCase();
+        if (position === 'beforebegin') {
+            if (!this.parentNode) return null;
+            this.parentNode.insertBefore(element, this);
+        } else if (position === 'afterbegin') {
+            this.insertBefore(element, this.firstChild);
+        } else if (position === 'beforeend') {
+            this.appendChild(element);
+        } else if (position === 'afterend') {
+            if (!this.parentNode) return null;
+            this.parentNode.insertBefore(element, this.nextSibling);
+        } else {
+            throw new TypeError('Invalid insertAdjacentElement position');
+        }
+        return element;
+    };
+    node.insertAdjacentText = function(position, text) {
+        this.insertAdjacentElement(position, document.createTextNode(String(text)));
+    };
+    node.insertAdjacentHTML = function(position, html) {
+        const fragment = __parseHTMLTemplate(String(html));
+        const nodes = [...(fragment?.childNodes || [])];
+        if (position === 'afterbegin' || position === 'afterend') nodes.reverse();
+        for (const child of nodes) this.insertAdjacentElement(position, child);
+    };
     node.cloneNode = function(deep = false) { return cloneDOMNode(this, deep); };
     if (node.nodeType === 1) {
         let currentId = String(node.id || node.attributes?.id || '');
@@ -360,6 +526,7 @@ const installDOMMethods = node => {
             name = String(name);
             value = String(value);
             const previousId = currentId;
+            const oldValue = this.attributes[name] ?? null;
             this.attributes[name] = value;
             mirrorAttribute(name, value, previousId);
             if (name === 'id') {
@@ -368,11 +535,14 @@ const installDOMMethods = node => {
                 exposeNamedElement(this);
             } else if (name === 'class') currentClass = value;
             else this[name] = value;
+            queueDOMMutation({ type: 'attributes', target: this, attributeName: name, oldValue });
         };
         node.getAttribute = function(name) { return this.attributes[name] ?? null; };
         node.removeAttribute = function(name) {
             name = String(name);
             const previousId = currentId;
+            const oldValue = this.attributes[name] ?? null;
+            if (oldValue === null) return;
             delete this.attributes[name];
             mirrorAttribute(name, '', previousId);
             if (name === 'id') {
@@ -380,6 +550,7 @@ const installDOMMethods = node => {
                 currentId = '';
             } else if (name === 'class') currentClass = '';
             else delete this[name];
+            queueDOMMutation({ type: 'attributes', target: this, attributeName: name, oldValue });
         };
         Object.defineProperty(node, 'id', {
             configurable: true,
@@ -426,9 +597,28 @@ const installDOMMethods = node => {
         let currentText = String(node.textContent || '');
         Object.defineProperty(node, 'textContent', {
             configurable: true,
-            get() { return currentText; },
+            get() {
+                return node.childNodes.length
+                    ? node.childNodes.map(child => child.textContent || child.data || '').join('')
+                    : currentText;
+            },
             set(value) {
                 currentText = String(value);
+                const removedNodes = [...node.childNodes];
+                for (const child of removedNodes) hideNamedElement(child);
+                node.childNodes = [];
+                node.children = [];
+                const addedNodes = [];
+                if (currentText) {
+                    const child = document.createTextNode(currentText);
+                    child.parentNode = node;
+                    node.childNodes.push(child);
+                    addedNodes.push(child);
+                }
+                queueDOMMutation({
+                    type: 'childList', target: node, addedNodes, removedNodes,
+                    previousSibling: null, nextSibling: null
+                });
                 if (bridgeHandle() && typeof __blitzUiSetNodeText === 'function') {
                     __blitzUiSetNodeText(bridgeHandle(), currentText);
                 } else if (bridgeId() && typeof __blitzUiSetTextById === 'function') {
@@ -444,11 +634,16 @@ const installDOMMethods = node => {
                 currentHtml = String(value);
                 node.__innerHTML = currentHtml;
                 const fragment = __parseHTMLTemplate(currentHtml);
-                for (const child of node.childNodes || []) hideNamedElement(child);
+                const removedNodes = [...(node.childNodes || [])];
+                for (const child of removedNodes) hideNamedElement(child);
                 node.childNodes = [...(fragment?.childNodes || [])];
                 node.children = node.childNodes.filter(child => child.nodeType === 1);
                 for (const child of node.childNodes) child.parentNode = node;
                 for (const child of node.childNodes) exposeNamedElement(child);
+                queueDOMMutation({
+                    type: 'childList', target: node, addedNodes: [...node.childNodes], removedNodes,
+                    previousSibling: null, nextSibling: null
+                });
                 if (bridgeHandle() && typeof __blitzUiSetNodeInnerHtml === 'function') {
                     __blitzUiSetNodeInnerHtml(bridgeHandle(), currentHtml);
                 } else if (bridgeId() && typeof __blitzUiSetInnerHtmlById === 'function') {
