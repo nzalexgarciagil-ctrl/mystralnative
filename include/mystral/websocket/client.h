@@ -29,7 +29,9 @@ class ClientManager {
 public:
     static ClientManager& instance();
 
-    uint64_t connect(const std::string& url, const std::vector<std::string>& protocols = {});
+    uint64_t connect(const std::string& url,
+                     const std::vector<std::string>& protocols = {},
+                     const std::string& origin = {});
     bool send(uint64_t connectionId, std::vector<uint8_t> data, bool binary);
     void close(uint64_t connectionId, uint16_t code = 1000, const std::string& reason = {});
     std::vector<Event> pollEvents();

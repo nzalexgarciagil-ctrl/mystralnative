@@ -2751,7 +2751,10 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
                 }
                 auto callback = args[2];
                 jsEngine_->protect(callback);
-                uint64_t id = websocket::getClientManager().connect(url, protocols);
+                const std::string origin = args.size() > 3
+                    ? jsEngine_->toString(args[3])
+                    : std::string{};
+                uint64_t id = websocket::getClientManager().connect(url, protocols, origin);
                 webSocketCallbacks_[id] = callback;
                 return jsEngine_->newNumber(static_cast<double>(id));
             })
@@ -2818,7 +2821,9 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
             if (new Set(protocolList).size !== protocolList.length) {
                 throw new Error('SyntaxError: duplicate WebSocket protocol');
             }
-            this._id = __webSocketConnect(this.url, protocolList, event => this._handleNativeEvent(event));
+            const origin = globalThis.location?.origin || 'null';
+            this._id = __webSocketConnect(
+                this.url, protocolList, event => this._handleNativeEvent(event), origin);
         }
 
         addEventListener(type, callback) {
@@ -3027,6 +3032,50 @@ if (typeof globalThis.XMLHttpRequest === 'undefined') {
         // URL, URLSearchParams, and Worker polyfills for native runtime
         // Worker is a main-thread polyfill that simulates async message passing
         const char* urlPolyfill = R"JS(
+const __mystralBase64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+if (typeof globalThis.btoa === 'undefined') {
+    globalThis.btoa = value => {
+        const input = String(value);
+        let output = '';
+        for (let offset = 0; offset < input.length; offset += 3) {
+            const first = input.charCodeAt(offset);
+            const second = offset + 1 < input.length ? input.charCodeAt(offset + 1) : NaN;
+            const third = offset + 2 < input.length ? input.charCodeAt(offset + 2) : NaN;
+            if (first > 255 || second > 255 || third > 255) {
+                throw new TypeError('The string contains characters outside of the Latin1 range');
+            }
+            const bits = (first << 16) | ((Number.isNaN(second) ? 0 : second) << 8) |
+                         (Number.isNaN(third) ? 0 : third);
+            output += __mystralBase64Alphabet[(bits >> 18) & 63];
+            output += __mystralBase64Alphabet[(bits >> 12) & 63];
+            output += Number.isNaN(second) ? '=' : __mystralBase64Alphabet[(bits >> 6) & 63];
+            output += Number.isNaN(third) ? '=' : __mystralBase64Alphabet[bits & 63];
+        }
+        return output;
+    };
+}
+if (typeof globalThis.atob === 'undefined') {
+    globalThis.atob = value => {
+        let input = String(value).replace(/[\t\n\f\r ]/g, '');
+        if (input.length % 4 === 1 || /[^A-Za-z0-9+/=]/.test(input)) {
+            throw new TypeError('The string is not correctly encoded');
+        }
+        input = input.replace(/=+$/, '');
+        let output = '';
+        let buffer = 0;
+        let bits = 0;
+        for (const character of input) {
+            buffer = (buffer << 6) | __mystralBase64Alphabet.indexOf(character);
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                output += String.fromCharCode((buffer >> bits) & 255);
+            }
+        }
+        return output;
+    };
+}
+
 // URLSearchParams polyfill
 if (typeof URLSearchParams === 'undefined') {
     class URLSearchParams {
@@ -4173,6 +4222,10 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         // Create document object
         // ========================================================================
         auto document = jsEngine_->newObject();
+        jsEngine_->setProperty(document, "cookie", jsEngine_->newString(""));
+        jsEngine_->setProperty(document, "domain", jsEngine_->newString(""));
+        jsEngine_->setProperty(document, "referrer", jsEngine_->newString(""));
+        jsEngine_->setProperty(document, "readyState", jsEngine_->newString("loading"));
 
         // document.addEventListener
         jsEngine_->setProperty(document, "addEventListener",
@@ -4205,6 +4258,26 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                 }
 
                 return jsEngine_->newUndefined();
+            })
+        );
+
+        jsEngine_->setProperty(document, "dispatchEvent",
+            jsEngine_->newFunction("dispatchEvent", [this](void*, const std::vector<js::JSValueHandle>& args) {
+                if (args.empty()) return jsEngine_->newBoolean(false);
+                const auto typeValue = jsEngine_->getProperty(args[0], "type");
+                if (jsEngine_->isUndefined(typeValue)) return jsEngine_->newBoolean(false);
+                const std::string eventType = jsEngine_->toString(typeValue);
+                auto target = jsEngine_->getGlobalProperty("document");
+                auto listenerGroup = eventListeners_.find("document");
+                if (listenerGroup != eventListeners_.end()) {
+                    auto listeners = listenerGroup->second.find(eventType);
+                    if (listeners != listenerGroup->second.end()) {
+                        for (const auto& listener : listeners->second) {
+                            jsEngine_->call(listener.callback, target, {args[0]});
+                        }
+                    }
+                }
+                return jsEngine_->newBoolean(true);
             })
         );
 
@@ -4404,6 +4477,11 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         // Note: We use the global object as window, and also set 'window' as a global property
         auto window = jsEngine_->getGlobal();
         jsEngine_->setGlobalProperty("window", window);
+        jsEngine_->setGlobalProperty("parent", window);
+        jsEngine_->setGlobalProperty("top", window);
+        jsEngine_->setGlobalProperty("frames", window);
+        jsEngine_->setGlobalProperty("opener", jsEngine_->newNull());
+        jsEngine_->setProperty(window, "length", jsEngine_->newNumber(0));
 
         // Set 'self' to point to global object (required by Three.js and other libs)
         // In browsers, 'self' refers to the global object (same as 'this' at global scope)

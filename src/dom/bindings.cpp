@@ -156,6 +156,19 @@ const installDOMMethods = node => {
     Object.defineProperty(node, '__mystralDomInstalled', { value: true });
     const bridgeId = () => String(node.id || node.attributes?.id || '');
     const bridgeHandle = () => Number(node.__blitzHandle || 0);
+    const exposeNamedElement = candidate => {
+        if (!candidate) return;
+        const id = String(candidate.id || candidate.attributes?.id || '');
+        if (id && !(id in globalThis)) globalThis[id] = candidate;
+        for (const child of candidate.childNodes || []) exposeNamedElement(child);
+    };
+    const hideNamedElement = candidate => {
+        if (!candidate) return;
+        const id = String(candidate.id || candidate.attributes?.id || '');
+        if (id && globalThis[id] === candidate) delete globalThis[id];
+        for (const child of candidate.childNodes || []) hideNamedElement(child);
+    };
+    exposeNamedElement(node);
     node.ownerDocument = document;
     node.getRootNode = function() {
         let root = this;
@@ -242,6 +255,7 @@ const installDOMMethods = node => {
         child.parentNode = this;
         this.childNodes.push(child);
         if (child.nodeType === 1) this.children.push(child);
+        exposeNamedElement(child);
         const parentId = String(this.id || this.attributes?.id || '');
         if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
             __blitzUiAppendNodeById(parentId, child.__blitzHandle);
@@ -260,6 +274,7 @@ const installDOMMethods = node => {
         }
         child.parentNode = this;
         this.childNodes.splice(index, 0, child);
+        exposeNamedElement(child);
         if (child.nodeType === 1) {
             const elementIndex = this.childNodes.slice(0, index).filter(node => node.nodeType === 1).length;
             this.children.splice(elementIndex, 0, child);
@@ -281,7 +296,10 @@ const installDOMMethods = node => {
             __blitzUiRemoveNode(child.__blitzHandle);
             child.__blitzHandle = 0;
         }
-        if (child) child.parentNode = null;
+        if (child) {
+            hideNamedElement(child);
+            child.parentNode = null;
+        }
         return child;
     };
     node.remove = function() { this.parentNode?.removeChild?.(this); };
@@ -321,8 +339,11 @@ const installDOMMethods = node => {
             const previousId = currentId;
             this.attributes[name] = value;
             mirrorAttribute(name, value, previousId);
-            if (name === 'id') currentId = value;
-            else if (name === 'class') currentClass = value;
+            if (name === 'id') {
+                if (previousId && globalThis[previousId] === this) delete globalThis[previousId];
+                currentId = value;
+                exposeNamedElement(this);
+            } else if (name === 'class') currentClass = value;
             else this[name] = value;
         };
         node.getAttribute = function(name) { return this.attributes[name] ?? null; };
@@ -331,8 +352,10 @@ const installDOMMethods = node => {
             const previousId = currentId;
             delete this.attributes[name];
             mirrorAttribute(name, '', previousId);
-            if (name === 'id') currentId = '';
-            else if (name === 'class') currentClass = '';
+            if (name === 'id') {
+                if (previousId && globalThis[previousId] === this) delete globalThis[previousId];
+                currentId = '';
+            } else if (name === 'class') currentClass = '';
             else delete this[name];
         };
         Object.defineProperty(node, 'id', {
@@ -398,9 +421,11 @@ const installDOMMethods = node => {
                 currentHtml = String(value);
                 node.__innerHTML = currentHtml;
                 const fragment = __parseHTMLTemplate(currentHtml);
+                for (const child of node.childNodes || []) hideNamedElement(child);
                 node.childNodes = [...(fragment?.childNodes || [])];
                 node.children = node.childNodes.filter(child => child.nodeType === 1);
                 for (const child of node.childNodes) child.parentNode = node;
+                for (const child of node.childNodes) exposeNamedElement(child);
                 if (bridgeHandle() && typeof __blitzUiSetNodeInnerHtml === 'function') {
                     __blitzUiSetNodeInnerHtml(bridgeHandle(), currentHtml);
                 } else if (bridgeId() && typeof __blitzUiSetInnerHtmlById === 'function') {

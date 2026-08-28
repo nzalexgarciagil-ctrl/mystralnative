@@ -24,6 +24,7 @@ struct ClientManager::Impl {
         uint64_t id = 0;
         std::string url;
         std::vector<std::string> protocols;
+        std::string origin;
         std::string selectedProtocol;
         std::mutex mutex;
         std::deque<OutgoingMessage> outgoing;
@@ -97,6 +98,10 @@ struct ClientManager::Impl {
         }
 
         struct curl_slist* headers = nullptr;
+        if (!connection->origin.empty()) {
+            const std::string value = "Origin: " + connection->origin;
+            headers = curl_slist_append(headers, value.c_str());
+        }
         if (!connection->protocols.empty()) {
             std::string value = "Sec-WebSocket-Protocol: ";
             for (size_t i = 0; i < connection->protocols.size(); ++i) {
@@ -258,11 +263,14 @@ ClientManager& ClientManager::instance() {
 ClientManager::ClientManager() : impl_(std::make_unique<Impl>()) {}
 ClientManager::~ClientManager() { shutdown(); }
 
-uint64_t ClientManager::connect(const std::string& url, const std::vector<std::string>& protocols) {
+uint64_t ClientManager::connect(const std::string& url,
+                                const std::vector<std::string>& protocols,
+                                const std::string& origin) {
     auto connection = std::make_shared<Impl::Connection>();
     connection->id = impl_->nextId.fetch_add(1);
     connection->url = url;
     connection->protocols = protocols;
+    connection->origin = origin;
     {
         std::lock_guard<std::mutex> lock(impl_->connectionsMutex);
         impl_->connections[connection->id] = connection;
