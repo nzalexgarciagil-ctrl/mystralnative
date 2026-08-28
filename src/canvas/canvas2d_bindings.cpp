@@ -7,6 +7,7 @@
 
 #include "mystral/canvas/canvas2d.h"
 #include "mystral/js/engine.h"
+#include <algorithm>
 #include <iostream>
 #include <unordered_map>
 
@@ -18,6 +19,19 @@ static std::unordered_map<void*, std::unique_ptr<Canvas2DContext>> g_canvas2dCon
 
 // Store reference to JS engine for callbacks
 static js::Engine* g_jsEngine = nullptr;
+
+struct LinearGradientBinding {
+    Canvas2DContext* context = nullptr;
+    float x0 = 0;
+    float y0 = 0;
+    float x1 = 0;
+    float y1 = 0;
+    std::vector<float> positions;
+    std::vector<std::string> colors;
+};
+
+// Gradient JS objects can outlive a frame and be assigned repeatedly.
+static std::vector<std::unique_ptr<LinearGradientBinding>> g_linearGradients;
 
 /**
  * Create a CanvasRenderingContext2D JS object that wraps a native Canvas2DContext
@@ -129,6 +143,60 @@ js::JSValueHandle createCanvas2DJSObject(js::Engine* engine, Canvas2DContext* ct
     // ========================================================================
     // Methods - all capture the native context pointer in their closure
     // ========================================================================
+
+    // createLinearGradient(x0, y0, x1, y1)
+    engine->setProperty(jsCtx, "createLinearGradient",
+        engine->newFunction("createLinearGradient", [capturedCtx](void* c, const std::vector<js::JSValueHandle>& args) {
+            if (!capturedCtx || args.size() < 4) {
+                return g_jsEngine->newNull();
+            }
+
+            auto gradient = std::make_unique<LinearGradientBinding>();
+            gradient->context = capturedCtx;
+            gradient->x0 = static_cast<float>(g_jsEngine->toNumber(args[0]));
+            gradient->y0 = static_cast<float>(g_jsEngine->toNumber(args[1]));
+            gradient->x1 = static_cast<float>(g_jsEngine->toNumber(args[2]));
+            gradient->y1 = static_cast<float>(g_jsEngine->toNumber(args[3]));
+            auto* gradientPtr = gradient.get();
+            g_linearGradients.push_back(std::move(gradient));
+
+            auto jsGradient = g_jsEngine->newObject();
+            g_jsEngine->setProperty(jsGradient, "addColorStop",
+                g_jsEngine->newFunction("addColorStop", [gradientPtr](void* innerContext, const std::vector<js::JSValueHandle>& stopArgs) {
+                    if (stopArgs.size() >= 2) {
+                        const float position = static_cast<float>(g_jsEngine->toNumber(stopArgs[0]));
+                        if (position >= 0.0f && position <= 1.0f) {
+                            gradientPtr->positions.push_back(position);
+                            gradientPtr->colors.push_back(g_jsEngine->toString(stopArgs[1]));
+                        }
+                    }
+                    return g_jsEngine->newUndefined();
+                }));
+            g_jsEngine->setProperty(jsGradient, "__applyFillStyle",
+                g_jsEngine->newFunction("__applyFillStyle", [gradientPtr](void* innerContext, const std::vector<js::JSValueHandle>& applyArgs) {
+                    std::vector<size_t> indices(gradientPtr->positions.size());
+                    for (size_t index = 0; index < indices.size(); ++index) {
+                        indices[index] = index;
+                    }
+                    std::stable_sort(indices.begin(), indices.end(), [gradientPtr](size_t left, size_t right) {
+                        return gradientPtr->positions[left] < gradientPtr->positions[right];
+                    });
+                    std::vector<float> positions;
+                    std::vector<std::string> colors;
+                    positions.reserve(indices.size());
+                    colors.reserve(indices.size());
+                    for (size_t index : indices) {
+                        positions.push_back(gradientPtr->positions[index]);
+                        colors.push_back(gradientPtr->colors[index]);
+                    }
+                    gradientPtr->context->setFillLinearGradient(
+                        gradientPtr->x0, gradientPtr->y0, gradientPtr->x1,
+                        gradientPtr->y1, positions, colors);
+                    return g_jsEngine->newUndefined();
+                }));
+            return jsGradient;
+        })
+    );
 
     // save()
     engine->setProperty(jsCtx, "save",
@@ -681,7 +749,11 @@ js::JSValueHandle createCanvas2DContext(js::Engine* engine, int width, int heigh
                 get: function() { return _fillStyle; },
                 set: function(v) {
                     _fillStyle = v;
-                    ctx.__nativeSetFillStyle(v);
+                    if (v && typeof v.__applyFillStyle === 'function') {
+                        v.__applyFillStyle();
+                    } else {
+                        ctx.__nativeSetFillStyle(v);
+                    }
                 }
             });
 

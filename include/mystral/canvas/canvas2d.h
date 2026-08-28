@@ -67,6 +67,9 @@ public:
     // Fill and Stroke Styles
     // ========================================================================
     void setFillStyle(const std::string& color);
+    void setFillLinearGradient(float x0, float y0, float x1, float y1,
+                               const std::vector<float>& positions,
+                               const std::vector<std::string>& colors);
     void setStrokeStyle(const std::string& color);
     void setLineWidth(float width);
     void setGlobalAlpha(float alpha);

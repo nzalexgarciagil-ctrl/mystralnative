@@ -33,6 +33,7 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkImage.h"
+#include "include/effects/SkGradient.h"
 
 // Platform-specific font manager
 #if defined(__APPLE__)
@@ -193,8 +194,19 @@ static FontInfo parseFont(const std::string& fontStr) {
 // Canvas2D State (for save/restore)
 // ============================================================================
 
+struct LinearGradientStyle {
+    bool active = false;
+    float x0 = 0;
+    float y0 = 0;
+    float x1 = 0;
+    float y1 = 0;
+    std::vector<float> positions;
+    std::vector<std::string> colors;
+};
+
 struct Canvas2DState {
     std::string fillStyle = "#000000";
+    LinearGradientStyle fillLinearGradient;
     std::string strokeStyle = "#000000";
     float lineWidth = 1.0f;
     float globalAlpha = 1.0f;
@@ -264,11 +276,33 @@ struct Canvas2DContext::Impl {
         SkPaint paint;
         paint.setAntiAlias(true);
         paint.setStyle(SkPaint::kFill_Style);
-        Color c = parseColor(currentState.fillStyle);
-        paint.setColor(SkColorSetARGB(
-            static_cast<uint8_t>(c.a * currentState.globalAlpha),
-            c.r, c.g, c.b
-        ));
+        const auto& gradient = currentState.fillLinearGradient;
+        if (gradient.active && gradient.colors.size() >= 2 &&
+            gradient.colors.size() == gradient.positions.size()) {
+            std::vector<SkColor4f> colors;
+            colors.reserve(gradient.colors.size());
+            for (const auto& colorValue : gradient.colors) {
+                const Color color = parseColor(colorValue);
+                colors.push_back({color.r / 255.0f, color.g / 255.0f,
+                                  color.b / 255.0f, color.a / 255.0f});
+            }
+            const SkPoint points[] = {
+                SkPoint::Make(gradient.x0, gradient.y0),
+                SkPoint::Make(gradient.x1, gradient.y1)
+            };
+            const SkGradient::Colors gradientColors(
+                SkSpan<const SkColor4f>(colors),
+                SkSpan<const float>(gradient.positions), SkTileMode::kClamp);
+            paint.setShader(SkShaders::LinearGradient(
+                points, SkGradient(gradientColors, {})));
+            paint.setAlphaf(currentState.globalAlpha);
+        } else {
+            Color c = parseColor(currentState.fillStyle);
+            paint.setColor(SkColorSetARGB(
+                static_cast<uint8_t>(c.a * currentState.globalAlpha),
+                c.r, c.g, c.b
+            ));
+        }
         return paint;
     }
 
@@ -375,6 +409,21 @@ void Canvas2DContext::restore() {
 // Fill and Stroke Styles
 void Canvas2DContext::setFillStyle(const std::string& color) {
     impl_->currentState.fillStyle = color;
+    impl_->currentState.fillLinearGradient.active = false;
+}
+
+void Canvas2DContext::setFillLinearGradient(
+    float x0, float y0, float x1, float y1,
+    const std::vector<float>& positions,
+    const std::vector<std::string>& colors) {
+    auto& gradient = impl_->currentState.fillLinearGradient;
+    gradient.active = true;
+    gradient.x0 = x0;
+    gradient.y0 = y0;
+    gradient.x1 = x1;
+    gradient.y1 = y1;
+    gradient.positions = positions;
+    gradient.colors = colors;
 }
 
 void Canvas2DContext::setStrokeStyle(const std::string& color) {
