@@ -786,6 +786,19 @@ public:
         v8::HandleScope handle_scope(isolate_);
         v8::Local<v8::Context> context = context_.Get(isolate_);
         v8::Context::Scope context_scope(context);
+
+        // Background compilation, including WebAssembly.compile(), posts its
+        // completion back to the isolate's foreground task runner. Pump a
+        // bounded number of tasks per frame, then run their Promise reactions.
+        static constexpr int maxForegroundTasksPerFrame = 64;
+        for (int task = 0; task < maxForegroundTasksPerFrame; ++task) {
+            if (!v8::platform::PumpMessageLoop(
+                    g_platform.get(), isolate_,
+                    v8::platform::MessageLoopBehavior::kDoNotWait)) {
+                break;
+            }
+            isolate_->PerformMicrotaskCheckpoint();
+        }
         isolate_->PerformMicrotaskCheckpoint();
     }
 
