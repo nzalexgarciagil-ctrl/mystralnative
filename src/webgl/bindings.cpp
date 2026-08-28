@@ -7,6 +7,9 @@
 #include <SDL3/SDL.h>
 
 #include "mystral/platform/window.h"
+#ifdef MYSTRAL_HAS_BLITZ_UI
+#include "mystral/ui/blitz_ui.h"
+#endif
 
 #include <iostream>
 #include <memory>
@@ -339,8 +342,18 @@ globalThis.__mystralSetWebGL2Prototype = value => {
 
 void presentContexts() {
   for (const auto &context : g_contexts) {
-    if (context->isWindowSurface() && !context->present() &&
+    if (!context->isWindowSurface()) {
+      continue;
+    }
+#ifdef MYSTRAL_HAS_BLITZ_UI
+    if (mystral::ui::isBlitzUiActive() &&
+        !mystral::ui::compositeBlitzUi(*context) &&
         !g_presentFailureLogged) {
+      std::cerr << "[WebGL] Blitz UI composition failed" << std::endl;
+      g_presentFailureLogged = true;
+    }
+#endif
+    if (!context->present() && !g_presentFailureLogged) {
       std::cerr << "[WebGL] ANGLE window presentation failed" << std::endl;
       g_presentFailureLogged = true;
     }

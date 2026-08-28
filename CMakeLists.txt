@@ -1360,6 +1360,9 @@ elseif(WIN32)
         dxgi
         dxguid
     )
+    if(MYSTRAL_USE_BLITZ_UI)
+        target_link_libraries(mystral-runtime PRIVATE d3d11)
+    endif()
 elseif(ANDROID)
     # Android NDK libraries
     target_link_libraries(mystral-runtime PRIVATE

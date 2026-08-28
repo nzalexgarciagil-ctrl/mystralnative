@@ -52,6 +52,7 @@ public:
   // ANGLE. Imported D3D11 textures are exposed as regular GL textures.
   void *nativeD3D11Device();
   uint32_t importD3D11Texture(void *nativeTexture);
+  bool compositeTexture(uint32_t texture);
 
   bool isInitialized() const;
   bool isWindowSurface() const;

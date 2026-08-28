@@ -62,6 +62,9 @@ struct Context::Impl {
   std::string shadingLanguageVersionName;
   bool initialized = false;
   bool windowSurface = false;
+  GLuint compositorProgram = 0;
+  GLuint compositorVertexArray = 0;
+  GLint compositorTextureUniform = -1;
 
   PFNEGLGETPROCADDRESSPROC eglGetProcAddress = nullptr;
   PFNEGLGETDISPLAYPROC eglGetDisplay = nullptr;
@@ -82,6 +85,8 @@ struct Context::Impl {
   PFNGLACTIVETEXTUREPROC glActiveTexture = nullptr;
   PFNGLATTACHSHADERPROC glAttachShader = nullptr;
   PFNGLBINDBUFFERPROC glBindBuffer = nullptr;
+  PFNGLBLENDEQUATIONSEPARATEPROC glBlendEquationSeparate = nullptr;
+  PFNGLBLENDFUNCSEPARATEPROC glBlendFuncSeparate = nullptr;
   PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer = nullptr;
   PFNGLBINDRENDERBUFFERPROC glBindRenderbuffer = nullptr;
   PFNGLBINDTEXTUREPROC glBindTexture = nullptr;
@@ -120,6 +125,7 @@ struct Context::Impl {
   PFNGLGETATTRIBLOCATIONPROC glGetAttribLocation = nullptr;
   PFNGLGETERRORPROC glGetError = nullptr;
   PFNGLGETINTEGERVPROC glGetIntegerv = nullptr;
+  PFNGLISENABLEDPROC glIsEnabled = nullptr;
   PFNGLGETPROGRAMINFOLOGPROC glGetProgramInfoLog = nullptr;
   PFNGLGETPROGRAMIVPROC glGetProgramiv = nullptr;
   PFNGLGETSHADERINFOLOGPROC glGetShaderInfoLog = nullptr;
@@ -222,6 +228,8 @@ struct Context::Impl {
     LOAD_GL(glActiveTexture);
     LOAD_GL(glAttachShader);
     LOAD_GL(glBindBuffer);
+    LOAD_GL(glBlendEquationSeparate);
+    LOAD_GL(glBlendFuncSeparate);
     LOAD_GL(glBindFramebuffer);
     LOAD_GL(glBindRenderbuffer);
     LOAD_GL(glBindTexture);
@@ -260,6 +268,7 @@ struct Context::Impl {
     LOAD_GL(glGetAttribLocation);
     LOAD_GL(glGetError);
     LOAD_GL(glGetIntegerv);
+    LOAD_GL(glIsEnabled);
     LOAD_GL(glGetProgramInfoLog);
     LOAD_GL(glGetProgramiv);
     LOAD_GL(glGetShaderInfoLog);
@@ -300,6 +309,7 @@ struct Context::Impl {
            glGetAttribLocation && glEnableVertexAttribArray &&
            glVertexAttribPointer && glViewport && glClearColor && glClear &&
            glDrawArrays && glFinish && glReadPixels && glGetIntegerv &&
+           glIsEnabled && glBlendEquationSeparate && glBlendFuncSeparate &&
            glGetError;
   }
 };
@@ -556,6 +566,125 @@ uint32_t Context::importD3D11Texture(void *nativeTexture) {
     return 0;
   }
   return texture;
+}
+
+bool Context::compositeTexture(uint32_t texture) {
+  if (!impl_ || !impl_->initialized || !texture || !makeCurrent()) {
+    return false;
+  }
+  if (!impl_->compositorProgram) {
+    const uint32_t vertexShader = createShader(GL_VERTEX_SHADER);
+    shaderSource(vertexShader, R"(#version 300 es
+out vec2 uv;
+void main() {
+  vec2 position = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  uv = position;
+  gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
+}
+)");
+    compileShader(vertexShader);
+    if (!getShaderParameter(vertexShader, GL_COMPILE_STATUS)) {
+      impl_->error = getShaderInfoLog(vertexShader);
+      return false;
+    }
+    const uint32_t fragmentShader = createShader(GL_FRAGMENT_SHADER);
+    shaderSource(fragmentShader, R"(#version 300 es
+precision highp float;
+in vec2 uv;
+uniform sampler2D uiTexture;
+out vec4 color;
+void main() { color = texture(uiTexture, vec2(uv.x, 1.0 - uv.y)); }
+)");
+    compileShader(fragmentShader);
+    if (!getShaderParameter(fragmentShader, GL_COMPILE_STATUS)) {
+      impl_->error = getShaderInfoLog(fragmentShader);
+      return false;
+    }
+    impl_->compositorProgram = createProgram();
+    attachShader(impl_->compositorProgram, vertexShader);
+    attachShader(impl_->compositorProgram, fragmentShader);
+    linkProgram(impl_->compositorProgram);
+    if (!getProgramParameter(impl_->compositorProgram, GL_LINK_STATUS)) {
+      impl_->error = getProgramInfoLog(impl_->compositorProgram);
+      return false;
+    }
+    impl_->compositorTextureUniform =
+        getUniformLocation(impl_->compositorProgram, "uiTexture");
+    impl_->glGenVertexArrays(1, &impl_->compositorVertexArray);
+  }
+
+  GLint previousProgram = 0;
+  GLint previousVertexArray = 0;
+  GLint previousFramebuffer = 0;
+  GLint previousActiveTexture = 0;
+  GLint previousTexture = 0;
+  GLint previousViewport[4] = {};
+  GLint previousBlendSourceRgb = 0;
+  GLint previousBlendDestinationRgb = 0;
+  GLint previousBlendSourceAlpha = 0;
+  GLint previousBlendDestinationAlpha = 0;
+  GLint previousBlendEquationRgb = 0;
+  GLint previousBlendEquationAlpha = 0;
+  impl_->glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+  impl_->glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVertexArray);
+  impl_->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+  impl_->glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+  impl_->glGetIntegerv(GL_VIEWPORT, previousViewport);
+  impl_->glGetIntegerv(GL_BLEND_SRC_RGB, &previousBlendSourceRgb);
+  impl_->glGetIntegerv(GL_BLEND_DST_RGB, &previousBlendDestinationRgb);
+  impl_->glGetIntegerv(GL_BLEND_SRC_ALPHA, &previousBlendSourceAlpha);
+  impl_->glGetIntegerv(GL_BLEND_DST_ALPHA, &previousBlendDestinationAlpha);
+  impl_->glGetIntegerv(GL_BLEND_EQUATION_RGB, &previousBlendEquationRgb);
+  impl_->glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &previousBlendEquationAlpha);
+  const GLboolean blendEnabled = impl_->glIsEnabled(GL_BLEND);
+  const GLboolean depthEnabled = impl_->glIsEnabled(GL_DEPTH_TEST);
+  const GLboolean stencilEnabled = impl_->glIsEnabled(GL_STENCIL_TEST);
+  const GLboolean cullEnabled = impl_->glIsEnabled(GL_CULL_FACE);
+  const GLboolean scissorEnabled = impl_->glIsEnabled(GL_SCISSOR_TEST);
+
+  impl_->glActiveTexture(GL_TEXTURE0);
+  impl_->glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+  impl_->glBindTexture(GL_TEXTURE_2D, texture);
+  impl_->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  impl_->glViewport(previousViewport[0], previousViewport[1],
+                    previousViewport[2], previousViewport[3]);
+  impl_->glDisable(GL_DEPTH_TEST);
+  impl_->glDisable(GL_STENCIL_TEST);
+  impl_->glDisable(GL_CULL_FACE);
+  impl_->glDisable(GL_SCISSOR_TEST);
+  impl_->glEnable(GL_BLEND);
+  impl_->glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+  impl_->glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                             GL_ONE_MINUS_SRC_ALPHA);
+  impl_->glUseProgram(impl_->compositorProgram);
+  impl_->glUniform1i(impl_->compositorTextureUniform, 0);
+  impl_->glBindVertexArray(impl_->compositorVertexArray);
+  impl_->glDrawArrays(GL_TRIANGLES, 0, 3);
+
+  impl_->glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+  impl_->glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+  impl_->glBindFramebuffer(GL_FRAMEBUFFER,
+                           static_cast<GLuint>(previousFramebuffer));
+  impl_->glViewport(previousViewport[0], previousViewport[1],
+                    previousViewport[2], previousViewport[3]);
+  impl_->glUseProgram(static_cast<GLuint>(previousProgram));
+  impl_->glBindVertexArray(static_cast<GLuint>(previousVertexArray));
+  impl_->glBlendEquationSeparate(
+      static_cast<GLenum>(previousBlendEquationRgb),
+      static_cast<GLenum>(previousBlendEquationAlpha));
+  impl_->glBlendFuncSeparate(
+      static_cast<GLenum>(previousBlendSourceRgb),
+      static_cast<GLenum>(previousBlendDestinationRgb),
+      static_cast<GLenum>(previousBlendSourceAlpha),
+      static_cast<GLenum>(previousBlendDestinationAlpha));
+  blendEnabled ? impl_->glEnable(GL_BLEND) : impl_->glDisable(GL_BLEND);
+  depthEnabled ? impl_->glEnable(GL_DEPTH_TEST) : impl_->glDisable(GL_DEPTH_TEST);
+  stencilEnabled ? impl_->glEnable(GL_STENCIL_TEST)
+                 : impl_->glDisable(GL_STENCIL_TEST);
+  cullEnabled ? impl_->glEnable(GL_CULL_FACE) : impl_->glDisable(GL_CULL_FACE);
+  scissorEnabled ? impl_->glEnable(GL_SCISSOR_TEST)
+                 : impl_->glDisable(GL_SCISSOR_TEST);
+  return impl_->glGetError() == GL_NO_ERROR;
 }
 
 bool Context::isInitialized() const { return impl_ && impl_->initialized; }
@@ -987,6 +1116,7 @@ bool Context::makeCurrent() { return false; }
 bool Context::present() { return false; }
 void *Context::nativeD3D11Device() { return nullptr; }
 uint32_t Context::importD3D11Texture(void *) { return 0; }
+bool Context::compositeTexture(uint32_t) { return false; }
 bool Context::isInitialized() const { return false; }
 bool Context::isWindowSurface() const { return false; }
 const std::string &Context::errorMessage() const { return impl_->error; }

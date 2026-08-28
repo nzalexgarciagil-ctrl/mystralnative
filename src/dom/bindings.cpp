@@ -152,12 +152,24 @@ const installDOMMethods = node => {
     Object.setPrototypeOf(node, nodePrototypeFor(node));
     node.childNodes ||= [];
     node.children ||= [];
+    if (node.__mystralDomInstalled) return node;
+    Object.defineProperty(node, '__mystralDomInstalled', { value: true });
+    const bridgeId = () => String(node.id || node.attributes?.id || '');
+    const bridgeHandle = () => Number(node.__blitzHandle || 0);
     node.appendChild = function(child) {
         if (!child) return child;
-        child.parentNode?.removeChild?.(child);
+        if (child.parentNode?.removeChild) {
+            child.__blitzMoving = true;
+            child.parentNode.removeChild(child);
+            child.__blitzMoving = false;
+        }
         child.parentNode = this;
         this.childNodes.push(child);
         if (child.nodeType === 1) this.children.push(child);
+        const parentId = String(this.id || this.attributes?.id || '');
+        if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
+            __blitzUiAppendNodeById(parentId, child.__blitzHandle);
+        }
         return child;
     };
     node.append = function(...children) { for (const child of children) this.appendChild(child); };
@@ -165,18 +177,34 @@ const installDOMMethods = node => {
         if (!reference) return this.appendChild(child);
         const index = this.childNodes.indexOf(reference);
         if (index < 0) return this.appendChild(child);
-        child.parentNode?.removeChild?.(child);
+        if (child.parentNode?.removeChild) {
+            child.__blitzMoving = true;
+            child.parentNode.removeChild(child);
+            child.__blitzMoving = false;
+        }
         child.parentNode = this;
         this.childNodes.splice(index, 0, child);
         if (child.nodeType === 1) {
             const elementIndex = this.childNodes.slice(0, index).filter(node => node.nodeType === 1).length;
             this.children.splice(elementIndex, 0, child);
         }
+        if (child.__blitzHandle && reference.__blitzHandle && typeof __blitzUiInsertNodeBefore === 'function') {
+            __blitzUiInsertNodeBefore(child.__blitzHandle, reference.__blitzHandle);
+        } else {
+            const parentId = String(this.id || this.attributes?.id || '');
+            if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
+                __blitzUiAppendNodeById(parentId, child.__blitzHandle);
+            }
+        }
         return child;
     };
     node.removeChild = function(child) {
         this.childNodes = this.childNodes.filter(value => value !== child);
         this.children = this.children.filter(value => value !== child);
+        if (child && !child.__blitzMoving && child.__blitzHandle && typeof __blitzUiRemoveNode === 'function') {
+            __blitzUiRemoveNode(child.__blitzHandle);
+            child.__blitzHandle = 0;
+        }
         if (child) child.parentNode = null;
         return child;
     };
@@ -202,9 +230,99 @@ const installDOMMethods = node => {
     };
     node.cloneNode = function(deep = false) { return cloneDOMNode(this, deep); };
     if (node.nodeType === 1) {
-        node.setAttribute = function(name, value) { this.attributes[name] = String(value); this[name] = String(value); };
+        let currentId = String(node.id || node.attributes?.id || '');
+        let currentClass = String(node.className || node.attributes?.class || '');
+        const mirrorAttribute = function(name, value, previousId = currentId) {
+            if (bridgeHandle() && typeof __blitzUiSetNodeAttribute === 'function') {
+                __blitzUiSetNodeAttribute(bridgeHandle(), name, value);
+            } else if (previousId && typeof __blitzUiSetAttributeById === 'function') {
+                __blitzUiSetAttributeById(previousId, name, value);
+            }
+        };
+        node.setAttribute = function(name, value) {
+            name = String(name);
+            value = String(value);
+            const previousId = currentId;
+            this.attributes[name] = value;
+            mirrorAttribute(name, value, previousId);
+            if (name === 'id') currentId = value;
+            else if (name === 'class') currentClass = value;
+            else this[name] = value;
+        };
         node.getAttribute = function(name) { return this.attributes[name] ?? null; };
-        node.removeAttribute = function(name) { delete this.attributes[name]; delete this[name]; };
+        node.removeAttribute = function(name) {
+            name = String(name);
+            const previousId = currentId;
+            delete this.attributes[name];
+            mirrorAttribute(name, '', previousId);
+            if (name === 'id') currentId = '';
+            else if (name === 'class') currentClass = '';
+            else delete this[name];
+        };
+        Object.defineProperty(node, 'id', {
+            configurable: true,
+            get() { return currentId; },
+            set(value) { this.setAttribute('id', value); }
+        });
+        Object.defineProperty(node, 'className', {
+            configurable: true,
+            get() { return currentClass; },
+            set(value) { this.setAttribute('class', value); }
+        });
+        let currentText = String(node.textContent || '');
+        Object.defineProperty(node, 'textContent', {
+            configurable: true,
+            get() { return currentText; },
+            set(value) {
+                currentText = String(value);
+                if (bridgeHandle() && typeof __blitzUiSetNodeText === 'function') {
+                    __blitzUiSetNodeText(bridgeHandle(), currentText);
+                } else if (bridgeId() && typeof __blitzUiSetTextById === 'function') {
+                    __blitzUiSetTextById(bridgeId(), currentText);
+                }
+            }
+        });
+        let currentHtml = String(node.__innerHTML || '');
+        Object.defineProperty(node, 'innerHTML', {
+            configurable: true,
+            get() { return currentHtml; },
+            set(value) {
+                currentHtml = String(value);
+                node.__innerHTML = currentHtml;
+                if (bridgeHandle() && typeof __blitzUiSetNodeInnerHtml === 'function') {
+                    __blitzUiSetNodeInnerHtml(bridgeHandle(), currentHtml);
+                } else if (bridgeId() && typeof __blitzUiSetInnerHtmlById === 'function') {
+                    __blitzUiSetInnerHtmlById(bridgeId(), currentHtml);
+                }
+            }
+        });
+        const styleTarget = node.style || {};
+        const mirrorStyle = function(name, value) {
+            if (bridgeHandle() && typeof __blitzUiSetNodeStyle === 'function') {
+                __blitzUiSetNodeStyle(bridgeHandle(), name, value);
+            } else if (bridgeId() && typeof __blitzUiSetStyleById === 'function') {
+                __blitzUiSetStyleById(bridgeId(), name, value);
+            }
+        };
+        styleTarget.setProperty = function(name, value) {
+            node.style[String(name)] = String(value);
+        };
+        styleTarget.removeProperty = function(name) {
+            name = String(name);
+            const previous = styleTarget[name] || '';
+            delete styleTarget[name];
+            mirrorStyle(name, '');
+            return previous;
+        };
+        node.style = new Proxy(styleTarget, {
+            set(target, name, value) {
+                target[name] = value;
+                if (typeof name === 'string' && name !== 'setProperty' && name !== 'removeProperty') {
+                    mirrorStyle(name, String(value));
+                }
+                return true;
+            }
+        });
     }
     for (const child of node.childNodes) {
         installDOMMethods(child);

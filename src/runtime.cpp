@@ -4197,45 +4197,54 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         // Set up document.createElement entirely in JavaScript for proper value handling
         // This must run AFTER document is set as a global
         const char* createElementSetup = R"(
+            const createDOMElement = function(tagName, properties = {}) {
+                const normalized = String(tagName || '').toLowerCase();
+                const element = Object.assign({
+                    nodeType: 1,
+                    nodeName: normalized.toUpperCase(),
+                    tagName: normalized.toUpperCase(),
+                    localName: normalized,
+                    attributes: {},
+                    style: {},
+                    dataset: {},
+                    childNodes: [],
+                    children: [],
+                    parentNode: null,
+                    className: '',
+                    id: ''
+                }, properties);
+                if (typeof __blitzUiCreateElement === 'function' && normalized !== 'canvas') {
+                    element.__blitzHandle = __blitzUiCreateElement(normalized);
+                }
+                return typeof __mystralHydrateDOMTree === 'function'
+                    ? __mystralHydrateDOMTree(element)
+                    : element;
+            };
             document.createElement = function(tagName) {
-                if (tagName === 'canvas') {
-                    return {
-                        tagName: 'CANVAS',
+                const normalized = String(tagName || '').toLowerCase();
+                if (normalized === 'canvas') {
+                    return createDOMElement('canvas', {
                         width: 64,
                         height: 64,
-                        style: {},
                         toDataURL: function(mimeType) {
                             return __nativeCanvasToDataURL(mimeType || 'image/png');
                         },
                         getContext: function(type) { return null; }
-                    };
+                    });
                 }
-                if (tagName === 'script') {
-                    return {
-                        tagName: 'SCRIPT',
+                if (normalized === 'script') {
+                    return createDOMElement('script', {
                         src: '',
                         type: '',
                         async: false,
                         onload: null,
                         onerror: null
-                    };
+                    });
                 }
-                if (tagName === 'style') {
-                    return {
-                        tagName: 'STYLE',
-                        type: 'text/css',
-                        textContent: ''
-                    };
+                if (normalized === 'style') {
+                    return createDOMElement('style', { type: 'text/css', textContent: '' });
                 }
-                if (tagName === 'div' || tagName === 'span' || tagName === 'img') {
-                    return {
-                        tagName: (tagName || '').toUpperCase(),
-                        style: {},
-                        className: '',
-                        id: ''
-                    };
-                }
-                return { tagName: (tagName || '').toUpperCase(), style: {} };
+                return createDOMElement(normalized);
             };
         )";
         jsEngine_->eval(createElementSetup, "createElement-setup");

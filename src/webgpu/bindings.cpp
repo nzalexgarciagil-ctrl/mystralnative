@@ -19,6 +19,8 @@
  */
 
 #include "mystral/js/engine.h"
+#include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <vector>
 #include <unordered_map>
@@ -704,14 +706,38 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
             }
 
             // Add basic DOM element properties
+            std::string normalizedTag = tagName;
+            std::transform(normalizedTag.begin(), normalizedTag.end(), normalizedTag.begin(),
+                           [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+            std::string upperTag = normalizedTag;
+            std::transform(upperTag.begin(), upperTag.end(), upperTag.begin(),
+                           [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
+            g_engine->setProperty(element, "nodeType", g_engine->newNumber(1));
+            g_engine->setProperty(element, "nodeName", g_engine->newString(upperTag.c_str()));
+            g_engine->setProperty(element, "tagName", g_engine->newString(upperTag.c_str()));
+            g_engine->setProperty(element, "localName", g_engine->newString(normalizedTag.c_str()));
+            g_engine->setProperty(element, "attributes", g_engine->newObject());
+            g_engine->setProperty(element, "childNodes", g_engine->newArray());
+            g_engine->setProperty(element, "children", g_engine->newArray());
+            g_engine->setProperty(element, "parentNode", g_engine->newNull());
             g_engine->setProperty(element, "style", createStyleObject());
             g_engine->setProperty(element, "dataset", g_engine->newObject());
+            g_engine->setProperty(element, "id", g_engine->newString(""));
             g_engine->setProperty(element, "className", g_engine->newString(""));
+            if (normalizedTag != "canvas" && normalizedTag != "template") {
+                auto createBlitzElement =
+                    g_engine->getGlobalProperty("__blitzUiCreateElement");
+                if (g_engine->isFunction(createBlitzElement)) {
+                    auto handle = g_engine->call(createBlitzElement,
+                                                 g_engine->newUndefined(),
+                                                 {g_engine->newString(normalizedTag.c_str())});
+                    g_engine->setProperty(element, "__blitzHandle", handle);
+                }
+            }
             if (tagName != "template" && tagName != "TEMPLATE") {
                 g_engine->setProperty(element, "innerHTML", g_engine->newString(""));
             }
             g_engine->setProperty(element, "textContent", g_engine->newString(""));
-            g_engine->setProperty(element, "tagName", g_engine->newString(tagName.c_str()));
             g_engine->setProperty(element, "appendChild",
                 g_engine->newFunction("appendChild", [](void* c, const std::vector<js::JSValueHandle>& a) {
                     return a.empty() ? g_engine->newUndefined() : a[0];
@@ -1028,6 +1054,13 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
             }
 
 #ifdef MYSTRAL_HAS_LEXBOR
+            if (normalizedTag != "canvas" && normalizedTag != "template") {
+                auto hydrate =
+                    g_engine->getGlobalProperty("__mystralHydrateDOMTree");
+                if (g_engine->isFunction(hydrate)) {
+                    element = g_engine->call(hydrate, g_engine->newUndefined(), {element});
+                }
+            }
             if (tagName == "template" || tagName == "TEMPLATE") {
                 auto setTemplatePrototype =
                     g_engine->getGlobalProperty("__mystralSetTemplatePrototype");

@@ -1,4 +1,5 @@
 #include "mystral/ui/blitz_ui.h"
+#include "mystral/webgl/context.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -11,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <d3d11_4.h>
 
 namespace mystral::ui {
 namespace {
@@ -23,6 +25,7 @@ using FenceValue = uint64_t (*)(const Bridge *);
 using GetBoundsById = bool (*)(Bridge *, const char *, size_t, double *);
 using CreateElement = uint64_t (*)(Bridge *, const char *, size_t);
 using AppendNodeById = bool (*)(Bridge *, const char *, size_t, uint64_t);
+using InsertNodeBefore = bool (*)(Bridge *, uint64_t, uint64_t);
 using SetNodeAttribute = bool (*)(Bridge *, uint64_t, const char *, size_t,
                                   const char *, size_t);
 using SetNodeText = bool (*)(Bridge *, uint64_t, const char *, size_t);
@@ -42,7 +45,10 @@ struct Api {
   GetBoundsById getBoundsById = nullptr;
   CreateElement createElement = nullptr;
   AppendNodeById appendNodeById = nullptr;
+  InsertNodeBefore insertNodeBefore = nullptr;
   SetNodeAttribute setNodeAttribute = nullptr;
+  SetNodeText setNodeInnerHtml = nullptr;
+  SetNodeAttribute setNodeStyle = nullptr;
   SetNodeText setNodeText = nullptr;
   RemoveNode removeNode = nullptr;
   SetTextById setTextById = nullptr;
@@ -55,7 +61,10 @@ struct Api {
   bool complete() const {
     return create && sharedHandle && fenceHandle && fenceValue &&
            getBoundsById && createElement && appendNodeById &&
-           setNodeAttribute && setNodeText && removeNode && setTextById &&
+           insertNodeBefore && setNodeAttribute && setNodeInnerHtml &&
+           setNodeStyle && setNodeText &&
+           removeNode &&
+           setTextById &&
            setInnerHtmlById && setAttributeById && setStyleById && render &&
            destroy;
   }
@@ -69,6 +78,10 @@ uint32_t g_width = 0;
 uint32_t g_height = 0;
 bool g_dirty = false;
 bool g_debug = false;
+ID3D11Texture2D *g_sharedTexture = nullptr;
+ID3D11Fence *g_sharedFence = nullptr;
+ID3D11DeviceContext4 *g_fenceContext = nullptr;
+uint32_t g_glTexture = 0;
 
 template <typename Function>
 Function loadExport(const char *name) {
@@ -103,6 +116,48 @@ std::wstring bridgePath() {
   result.resize(separator == std::wstring::npos ? 0 : separator + 1);
   result += L"blitz_ui_bridge.dll";
   return result;
+}
+
+bool prepareCompositor(webgl::Context &context) {
+  if (g_glTexture) {
+    return true;
+  }
+  if (!g_bridge) {
+    return false;
+  }
+  auto *device = static_cast<ID3D11Device *>(context.nativeD3D11Device());
+  if (!device) {
+    return false;
+  }
+  ID3D11Device1 *device1 = nullptr;
+  ID3D11Device5 *device5 = nullptr;
+  ID3D11DeviceContext *immediateContext = nullptr;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device1))) ||
+      FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)))) {
+    if (device1) device1->Release();
+    if (device5) device5->Release();
+    return false;
+  }
+  const HANDLE textureHandle =
+      reinterpret_cast<HANDLE>(g_api.sharedHandle(g_bridge));
+  const HANDLE fenceHandle =
+      reinterpret_cast<HANDLE>(g_api.fenceHandle(g_bridge));
+  const HRESULT textureResult = device1->OpenSharedResource1(
+      textureHandle, IID_PPV_ARGS(&g_sharedTexture));
+  const HRESULT fenceResult =
+      device5->OpenSharedFence(fenceHandle, IID_PPV_ARGS(&g_sharedFence));
+  device->GetImmediateContext(&immediateContext);
+  const HRESULT contextResult = immediateContext
+      ? immediateContext->QueryInterface(IID_PPV_ARGS(&g_fenceContext))
+      : E_NOINTERFACE;
+  if (immediateContext) immediateContext->Release();
+  device1->Release();
+  device5->Release();
+  if (FAILED(textureResult) || FAILED(fenceResult) || FAILED(contextResult)) {
+    return false;
+  }
+  g_glTexture = context.importD3D11Texture(g_sharedTexture);
+  return g_glTexture != 0;
 }
 
 std::string argumentString(const std::vector<js::JSValueHandle> &args,
@@ -202,6 +257,53 @@ void registerBindings() {
             return g_engine->newBoolean(changed);
           }));
   g_engine->setGlobalProperty(
+      "__blitzUiInsertNodeBefore",
+      g_engine->newFunction(
+          "__blitzUiInsertNodeBefore",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newBoolean(false);
+            }
+            const auto child = static_cast<uint64_t>(g_engine->toNumber(args[0]));
+            const auto reference = static_cast<uint64_t>(g_engine->toNumber(args[1]));
+            const bool changed =
+                g_api.insertNodeBefore(g_bridge, child, reference);
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
+      "__blitzUiSetNodeInnerHtml",
+      g_engine->newFunction(
+          "__blitzUiSetNodeInnerHtml",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newBoolean(false);
+            }
+            const auto handle = static_cast<uint64_t>(g_engine->toNumber(args[0]));
+            const std::string html = argumentString(args, 1);
+            const bool changed = g_api.setNodeInnerHtml(
+                g_bridge, handle, html.data(), html.size());
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
+      "__blitzUiSetNodeStyle",
+      g_engine->newFunction(
+          "__blitzUiSetNodeStyle",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 3) {
+              return g_engine->newBoolean(false);
+            }
+            const auto handle = static_cast<uint64_t>(g_engine->toNumber(args[0]));
+            const std::string name = argumentString(args, 1);
+            const std::string value = argumentString(args, 2);
+            const bool changed = g_api.setNodeStyle(
+                g_bridge, handle, name.data(), name.size(), value.data(),
+                value.size());
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
       "__blitzUiSetNodeText",
       g_engine->newFunction(
           "__blitzUiSetNodeText",
@@ -286,8 +388,14 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
   g_api.getBoundsById = loadExport<GetBoundsById>("blitz_ui_get_bounds_by_id");
   g_api.createElement = loadExport<CreateElement>("blitz_ui_create_element");
   g_api.appendNodeById = loadExport<AppendNodeById>("blitz_ui_append_node_by_id");
+  g_api.insertNodeBefore =
+      loadExport<InsertNodeBefore>("blitz_ui_insert_node_before");
   g_api.setNodeAttribute =
       loadExport<SetNodeAttribute>("blitz_ui_set_node_attribute");
+  g_api.setNodeInnerHtml =
+      loadExport<SetNodeText>("blitz_ui_set_node_inner_html");
+  g_api.setNodeStyle =
+      loadExport<SetNodeAttribute>("blitz_ui_set_node_style");
   g_api.setNodeText = loadExport<SetNodeText>("blitz_ui_set_node_text");
   g_api.removeNode = loadExport<RemoveNode>("blitz_ui_remove_node");
   g_api.setTextById = loadExport<SetTextById>("blitz_ui_set_text_by_id");
@@ -329,7 +437,25 @@ void processBlitzUiFrame() {
   }
 }
 
+bool compositeBlitzUi(webgl::Context &context) {
+  if (!g_bridge || !prepareCompositor(context)) {
+    return false;
+  }
+  const uint64_t fenceValue = g_api.fenceValue(g_bridge);
+  if (fenceValue > 0) {
+    g_fenceContext->Wait(g_sharedFence, fenceValue);
+  }
+  return context.compositeTexture(g_glTexture);
+}
+
 void shutdownBlitzUi() {
+  if (g_fenceContext) g_fenceContext->Release();
+  if (g_sharedFence) g_sharedFence->Release();
+  if (g_sharedTexture) g_sharedTexture->Release();
+  g_fenceContext = nullptr;
+  g_sharedFence = nullptr;
+  g_sharedTexture = nullptr;
+  g_glTexture = 0;
   if (g_bridge && g_api.destroy) {
     g_api.destroy(g_bridge);
   }
@@ -348,6 +474,7 @@ bool isBlitzUiActive() { return g_bridge != nullptr; }
 namespace mystral::ui {
 bool initBlitzUi(js::Engine *, uint32_t, uint32_t, bool) { return true; }
 void processBlitzUiFrame() {}
+bool compositeBlitzUi(webgl::Context &) { return false; }
 void shutdownBlitzUi() {}
 bool isBlitzUiActive() { return false; }
 } // namespace mystral::ui
