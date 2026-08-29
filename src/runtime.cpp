@@ -4357,6 +4357,22 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
                 }
                 return jsEngine_->newUndefined();
             }));
+        jsEngine_->setGlobalProperty("__mystralRequestPointerLock",
+            jsEngine_->newFunction("__mystralRequestPointerLock", [this](void*, const std::vector<js::JSValueHandle>& args) {
+                auto target = args.empty() ? canvasElement_ : args[0];
+                const bool locked = platform::setRelativeMouseMode(true);
+                auto document = jsEngine_->getGlobalProperty("document");
+                jsEngine_->setProperty(document, "pointerLockElement",
+                                       locked ? target : jsEngine_->newNull());
+                auto event = jsEngine_->newObject();
+                jsEngine_->setProperty(event, "type",
+                    jsEngine_->newString(locked ? "pointerlockchange" : "pointerlockerror"));
+                auto dispatch = jsEngine_->getProperty(document, "dispatchEvent");
+                if (jsEngine_->isFunction(dispatch)) {
+                    jsEngine_->call(dispatch, document, {event});
+                }
+                return jsEngine_->newUndefined();
+            }));
 
         // Cache and protect the canvas element
         canvasElement_ = canvas;
@@ -4781,9 +4797,24 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         std::cout << "[Mystral] DOM event system initialized" << std::endl;
     }
 
+    void dispatchToWindowWebGLCanvas(js::JSValueHandle event) {
+        auto canvas = jsEngine_->getGlobalProperty("__mystralWindowWebGLCanvas");
+        if (jsEngine_->isUndefined(canvas) || jsEngine_->isNull(canvas)) return;
+        auto dispatch = jsEngine_->getProperty(canvas, "__mystralDispatchEvent");
+        if (!jsEngine_->isFunction(dispatch)) {
+            dispatch = jsEngine_->getProperty(canvas, "dispatchEvent");
+        }
+        if (jsEngine_->isFunction(dispatch)) {
+            jsEngine_->call(dispatch, canvas, {event});
+        }
+    }
+
     void dispatchKeyboardEvent(const platform::KeyboardEventData& e) {
         auto event = jsEngine_->newObject();
         jsEngine_->setProperty(event, "type", jsEngine_->newString(e.type.c_str()));
+        jsEngine_->setProperty(event, "isTrusted", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "bubbles", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "cancelable", jsEngine_->newBoolean(true));
         jsEngine_->setProperty(event, "key", jsEngine_->newString(e.key.c_str()));
         jsEngine_->setProperty(event, "code", jsEngine_->newString(e.code.c_str()));
         jsEngine_->setProperty(event, "keyCode", jsEngine_->newNumber(e.keyCode));
@@ -4809,11 +4840,15 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         dispatchToListeners("document", e.type, event);
         dispatchToListeners("window", e.type, event);
         dispatchToListeners("canvas", e.type, event);
+        dispatchToWindowWebGLCanvas(event);
     }
 
     void dispatchMouseEvent(const platform::MouseEventData& e) {
         auto event = jsEngine_->newObject();
         jsEngine_->setProperty(event, "type", jsEngine_->newString(e.type.c_str()));
+        jsEngine_->setProperty(event, "isTrusted", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "bubbles", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "cancelable", jsEngine_->newBoolean(true));
         jsEngine_->setProperty(event, "clientX", jsEngine_->newNumber(e.clientX));
         jsEngine_->setProperty(event, "clientY", jsEngine_->newNumber(e.clientY));
         jsEngine_->setProperty(event, "pageX", jsEngine_->newNumber(e.clientX));
@@ -4823,6 +4858,8 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         jsEngine_->setProperty(event, "movementX", jsEngine_->newNumber(e.movementX));
         jsEngine_->setProperty(event, "movementY", jsEngine_->newNumber(e.movementY));
         jsEngine_->setProperty(event, "button", jsEngine_->newNumber(e.button));
+        jsEngine_->setProperty(event, "which", jsEngine_->newNumber(
+            e.button == 0 ? 1 : (e.button == 1 ? 2 : 3)));
         jsEngine_->setProperty(event, "buttons", jsEngine_->newNumber(e.buttons));
         jsEngine_->setProperty(event, "ctrlKey", jsEngine_->newBoolean(e.ctrlKey));
         jsEngine_->setProperty(event, "shiftKey", jsEngine_->newBoolean(e.shiftKey));
@@ -4843,11 +4880,15 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         dispatchToListeners("document", e.type, event);
         dispatchToListeners("window", e.type, event);
         dispatchToListeners("canvas", e.type, event);
+        dispatchToWindowWebGLCanvas(event);
     }
 
     void dispatchPointerEvent(const platform::PointerEventData& e) {
         auto event = jsEngine_->newObject();
         jsEngine_->setProperty(event, "type", jsEngine_->newString(e.type.c_str()));
+        jsEngine_->setProperty(event, "isTrusted", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "bubbles", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "cancelable", jsEngine_->newBoolean(true));
         jsEngine_->setProperty(event, "clientX", jsEngine_->newNumber(e.clientX));
         jsEngine_->setProperty(event, "clientY", jsEngine_->newNumber(e.clientY));
         jsEngine_->setProperty(event, "pageX", jsEngine_->newNumber(e.clientX));
@@ -4857,6 +4898,8 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         jsEngine_->setProperty(event, "movementX", jsEngine_->newNumber(e.movementX));
         jsEngine_->setProperty(event, "movementY", jsEngine_->newNumber(e.movementY));
         jsEngine_->setProperty(event, "button", jsEngine_->newNumber(e.button));
+        jsEngine_->setProperty(event, "which", jsEngine_->newNumber(
+            e.button == 0 ? 1 : (e.button == 1 ? 2 : 3)));
         jsEngine_->setProperty(event, "buttons", jsEngine_->newNumber(e.buttons));
         jsEngine_->setProperty(event, "ctrlKey", jsEngine_->newBoolean(e.ctrlKey));
         jsEngine_->setProperty(event, "shiftKey", jsEngine_->newBoolean(e.shiftKey));
@@ -4884,11 +4927,15 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         dispatchToListeners("document", e.type, event);
         dispatchToListeners("window", e.type, event);
         dispatchToListeners("canvas", e.type, event);
+        dispatchToWindowWebGLCanvas(event);
     }
 
     void dispatchWheelEvent(const platform::WheelEventData& e) {
         auto event = jsEngine_->newObject();
         jsEngine_->setProperty(event, "type", jsEngine_->newString(e.type.c_str()));
+        jsEngine_->setProperty(event, "isTrusted", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "bubbles", jsEngine_->newBoolean(true));
+        jsEngine_->setProperty(event, "cancelable", jsEngine_->newBoolean(true));
         jsEngine_->setProperty(event, "clientX", jsEngine_->newNumber(e.clientX));
         jsEngine_->setProperty(event, "clientY", jsEngine_->newNumber(e.clientY));
         jsEngine_->setProperty(event, "deltaX", jsEngine_->newNumber(e.deltaX));
@@ -4909,6 +4956,7 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         dispatchToListeners("document", e.type, event);
         dispatchToListeners("window", e.type, event);
         dispatchToListeners("canvas", e.type, event);
+        dispatchToWindowWebGLCanvas(event);
     }
 
     void dispatchGamepadEvent(const platform::GamepadEventData& e) {

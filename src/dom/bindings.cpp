@@ -311,6 +311,12 @@ const installDOMMethods = (node, suppressBridge = false) => {
     };
     exposeNamedElement(node);
     node.ownerDocument = document;
+    if (node.nodeType === 1 && String(node.localName || '').toLowerCase() === 'canvas' &&
+        typeof __mystralRequestPointerLock === 'function') {
+        node.requestPointerLock ||= function(options) {
+            return __mystralRequestPointerLock(this, options);
+        };
+    }
     node.getRootNode = function() {
         let root = this;
         while (root.parentNode) root = root.parentNode;
@@ -375,6 +381,17 @@ const installDOMMethods = (node, suppressBridge = false) => {
         }
         return !event.defaultPrevented;
     };
+    Object.defineProperty(node, '__mystralDispatchEvent', {
+        configurable: false,
+        enumerable: false,
+        writable: false,
+        value: node.dispatchEvent
+    });
+    Object.defineProperty(node, '__mystralEventListenerTypes', {
+        configurable: false,
+        enumerable: false,
+        get() { return [...eventListeners.keys()]; }
+    });
     node.click = function() {
         const event = typeof MouseEvent === 'function'
             ? new MouseEvent('click', { bubbles: true, cancelable: true })
@@ -432,11 +449,30 @@ const installDOMMethods = (node, suppressBridge = false) => {
         timer = setTimeout(() => animation.finish(), delay + duration);
         return animation;
     };
+    node.scroll = function(optionsOrX = 0, y = 0) {
+        const options = typeof optionsOrX === 'object'
+            ? optionsOrX
+            : { left: Number(optionsOrX) || 0, top: Number(y) || 0 };
+        this.scrollLeft = Number(options.left) || 0;
+        this.scrollTop = Number(options.top) || 0;
+        this.dispatchEvent({ type: 'scroll', target: this });
+    };
+    node.scrollTo = node.scroll;
+    node.scrollBy = function(optionsOrX = 0, y = 0) {
+        const options = typeof optionsOrX === 'object'
+            ? optionsOrX
+            : { left: Number(optionsOrX) || 0, top: Number(y) || 0 };
+        this.scroll({
+            left: (Number(this.scrollLeft) || 0) + (Number(options.left) || 0),
+            top: (Number(this.scrollTop) || 0) + (Number(options.top) || 0)
+        });
+    };
     node.focus = function() { document.activeElement = this; this.dispatchEvent({ type: 'focus' }); };
     node.blur = function() {
         if (document.activeElement === this) document.activeElement = null;
         this.dispatchEvent({ type: 'blur' });
     };
+)JS" R"JS(
     node.appendChild = function(child) {
         if (!child) return child;
         if (child.nodeType === 11) {
@@ -807,6 +843,20 @@ const installDOMMethods = (node, suppressBridge = false) => {
 };
 
 globalThis.__mystralHydrateDOMTree = installDOMMethods;
+globalThis.__mystralWrapCreateElement = () => {
+    if (typeof document.createElement !== 'function' || document.createElement.__mystralDomWrapper) return;
+    const nativeCreateElement = document.createElement.bind(document);
+    const wrappedCreateElement = tagName => {
+        const element = nativeCreateElement(tagName);
+        return String(tagName).toLowerCase() === 'canvas'
+            ? installDOMMethods(element)
+            : element;
+    };
+    Object.defineProperty(wrappedCreateElement, '__mystralDomWrapper', { value: true });
+    document.createElement = wrappedCreateElement;
+    document.createElementNS = (_namespace, tagName) => document.createElement(tagName);
+};
+__mystralWrapCreateElement();
 )JS" R"JS(
 document.createTextNode ||= value => installDOMMethods({
     nodeType: 3,
@@ -889,6 +939,7 @@ const textContentOf = node => {
 };
 
 globalThis.__mystralInstallHTMLDocument = html => {
+    __mystralWrapCreateElement();
     const root = __parseHTMLDocument(String(html));
     if (!root || String(root.tagName).toUpperCase() !== 'HTML') return false;
 

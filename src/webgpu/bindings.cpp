@@ -500,6 +500,11 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
                 if (!g_engine->isNull(context)) {
                     g_engine->setProperty(context, "canvas", canvas);
                     g_engine->setProperty(canvas, "_contextWebGL2", context);
+                    auto* nativeContext = static_cast<webgl::Context*>(
+                        g_engine->getPrivateData(context));
+                    if (nativeContext && nativeContext->isWindowSurface()) {
+                        g_engine->setGlobalProperty("__mystralWindowWebGLCanvas", canvas);
+                    }
                 }
                 return context;
             }
@@ -891,6 +896,12 @@ bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void
                             webgl::contextAttributesFromJS(g_engine, contextArgs));
                         if (!g_engine->isNull(canvas->contextWebGL2)) {
                             g_engine->setProperty(canvas->contextWebGL2, "canvas", canvasElement);
+                            auto* nativeContext = static_cast<webgl::Context*>(
+                                g_engine->getPrivateData(canvas->contextWebGL2));
+                            if (nativeContext && nativeContext->isWindowSurface()) {
+                                g_engine->setGlobalProperty(
+                                    "__mystralWindowWebGLCanvas", canvasElement);
+                            }
                             canvas->hasContextWebGL2 = true;
                             g_engine->protect(canvas->contextWebGL2);
                         }
