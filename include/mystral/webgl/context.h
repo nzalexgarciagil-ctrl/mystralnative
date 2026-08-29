@@ -83,12 +83,15 @@ public:
   void bindBuffer(uint32_t target, uint32_t buffer);
   void bufferData(uint32_t target, size_t size, const void *data,
                   uint32_t usage);
+  void bufferSubData(uint32_t target, size_t offset, size_t size,
+                     const void *data);
   uint32_t createFramebuffer();
   void bindFramebuffer(uint32_t target, uint32_t framebuffer);
   uint32_t createRenderbuffer();
   void bindRenderbuffer(uint32_t target, uint32_t renderbuffer);
   uint32_t createTexture();
   void bindTexture(uint32_t target, uint32_t texture);
+  void generateMipmap(uint32_t target);
   uint32_t createVertexArray();
   void bindVertexArray(uint32_t vertexArray);
 
@@ -99,6 +102,12 @@ public:
   void vertexAttribDivisor(uint32_t index, uint32_t divisor);
 
   void activeTexture(uint32_t texture);
+  void blendColor(float red, float green, float blue, float alpha);
+  void blendEquation(uint32_t mode);
+  void blendEquationSeparate(uint32_t modeRgb, uint32_t modeAlpha);
+  void blendFunc(uint32_t source, uint32_t destination);
+  void blendFuncSeparate(uint32_t sourceRgb, uint32_t destinationRgb,
+                         uint32_t sourceAlpha, uint32_t destinationAlpha);
   void clearDepth(float depth);
   void clearStencil(int32_t stencil);
   void colorMask(bool red, bool green, bool blue, bool alpha);
@@ -109,9 +118,19 @@ public:
   void disable(uint32_t capability);
   void enable(uint32_t capability);
   void frontFace(uint32_t mode);
+  void lineWidth(float width);
   void pixelStorei(uint32_t parameter, int32_t value);
+  void polygonOffset(float factor, float units);
+  void sampleCoverage(float value, bool invert);
   void scissor(int32_t x, int32_t y, int32_t width, int32_t height);
+  void stencilFunc(uint32_t function, int32_t reference, uint32_t mask);
+  void stencilFuncSeparate(uint32_t face, uint32_t function,
+                           int32_t reference, uint32_t mask);
   void stencilMask(uint32_t mask);
+  void stencilMaskSeparate(uint32_t face, uint32_t mask);
+  void stencilOp(uint32_t fail, uint32_t depthFail, uint32_t depthPass);
+  void stencilOpSeparate(uint32_t face, uint32_t fail,
+                         uint32_t depthFail, uint32_t depthPass);
 
   void framebufferRenderbuffer(uint32_t target, uint32_t attachment,
                                uint32_t renderbufferTarget,

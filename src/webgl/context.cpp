@@ -85,13 +85,17 @@ struct Context::Impl {
   PFNGLACTIVETEXTUREPROC glActiveTexture = nullptr;
   PFNGLATTACHSHADERPROC glAttachShader = nullptr;
   PFNGLBINDBUFFERPROC glBindBuffer = nullptr;
+  PFNGLBLENDCOLORPROC glBlendColor = nullptr;
+  PFNGLBLENDEQUATIONPROC glBlendEquation = nullptr;
   PFNGLBLENDEQUATIONSEPARATEPROC glBlendEquationSeparate = nullptr;
+  PFNGLBLENDFUNCPROC glBlendFunc = nullptr;
   PFNGLBLENDFUNCSEPARATEPROC glBlendFuncSeparate = nullptr;
   PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer = nullptr;
   PFNGLBINDRENDERBUFFERPROC glBindRenderbuffer = nullptr;
   PFNGLBINDTEXTUREPROC glBindTexture = nullptr;
   PFNGLBINDVERTEXARRAYPROC glBindVertexArray = nullptr;
   PFNGLBUFFERDATAPROC glBufferData = nullptr;
+  PFNGLBUFFERSUBDATAPROC glBufferSubData = nullptr;
   PFNGLCLEARPROC glClear = nullptr;
   PFNGLCLEARCOLORPROC glClearColor = nullptr;
   PFNGLCLEARDEPTHFPROC glClearDepthf = nullptr;
@@ -115,6 +119,7 @@ struct Context::Impl {
   PFNGLFRAMEBUFFERRENDERBUFFERPROC glFramebufferRenderbuffer = nullptr;
   PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D = nullptr;
   PFNGLFRONTFACEPROC glFrontFace = nullptr;
+  PFNGLGENERATEMIPMAPPROC glGenerateMipmap = nullptr;
   PFNGLGENBUFFERSPROC glGenBuffers = nullptr;
   PFNGLGENFRAMEBUFFERSPROC glGenFramebuffers = nullptr;
   PFNGLGENRENDERBUFFERSPROC glGenRenderbuffers = nullptr;
@@ -133,12 +138,20 @@ struct Context::Impl {
   PFNGLGETSHADERPRECISIONFORMATPROC glGetShaderPrecisionFormat = nullptr;
   PFNGLGETUNIFORMLOCATIONPROC glGetUniformLocation = nullptr;
   PFNGLLINKPROGRAMPROC glLinkProgram = nullptr;
+  PFNGLLINEWIDTHPROC glLineWidth = nullptr;
   PFNGLPIXELSTOREIPROC glPixelStorei = nullptr;
+  PFNGLPOLYGONOFFSETPROC glPolygonOffset = nullptr;
   PFNGLREADPIXELSPROC glReadPixels = nullptr;
   PFNGLRENDERBUFFERSTORAGEPROC glRenderbufferStorage = nullptr;
+  PFNGLSAMPLECOVERAGEPROC glSampleCoverage = nullptr;
   PFNGLSCISSORPROC glScissor = nullptr;
   PFNGLSHADERSOURCEPROC glShaderSource = nullptr;
+  PFNGLSTENCILFUNCPROC glStencilFunc = nullptr;
+  PFNGLSTENCILFUNCSEPARATEPROC glStencilFuncSeparate = nullptr;
   PFNGLSTENCILMASKPROC glStencilMask = nullptr;
+  PFNGLSTENCILMASKSEPARATEPROC glStencilMaskSeparate = nullptr;
+  PFNGLSTENCILOPPROC glStencilOp = nullptr;
+  PFNGLSTENCILOPSEPARATEPROC glStencilOpSeparate = nullptr;
   PFNGLTEXIMAGE2DPROC glTexImage2D = nullptr;
   PFNGLTEXIMAGE3DPROC glTexImage3D = nullptr;
   PFNGLTEXPARAMETERIPROC glTexParameteri = nullptr;
@@ -228,13 +241,17 @@ struct Context::Impl {
     LOAD_GL(glActiveTexture);
     LOAD_GL(glAttachShader);
     LOAD_GL(glBindBuffer);
+    LOAD_GL(glBlendColor);
+    LOAD_GL(glBlendEquation);
     LOAD_GL(glBlendEquationSeparate);
+    LOAD_GL(glBlendFunc);
     LOAD_GL(glBlendFuncSeparate);
     LOAD_GL(glBindFramebuffer);
     LOAD_GL(glBindRenderbuffer);
     LOAD_GL(glBindTexture);
     LOAD_GL(glBindVertexArray);
     LOAD_GL(glBufferData);
+    LOAD_GL(glBufferSubData);
     LOAD_GL(glClear);
     LOAD_GL(glClearColor);
     LOAD_GL(glClearDepthf);
@@ -258,6 +275,7 @@ struct Context::Impl {
     LOAD_GL(glFramebufferRenderbuffer);
     LOAD_GL(glFramebufferTexture2D);
     LOAD_GL(glFrontFace);
+    LOAD_GL(glGenerateMipmap);
     LOAD_GL(glGenBuffers);
     LOAD_GL(glGenFramebuffers);
     LOAD_GL(glGenRenderbuffers);
@@ -276,12 +294,20 @@ struct Context::Impl {
     LOAD_GL(glGetShaderPrecisionFormat);
     LOAD_GL(glGetUniformLocation);
     LOAD_GL(glLinkProgram);
+    LOAD_GL(glLineWidth);
     LOAD_GL(glPixelStorei);
+    LOAD_GL(glPolygonOffset);
     LOAD_GL(glReadPixels);
     LOAD_GL(glRenderbufferStorage);
+    LOAD_GL(glSampleCoverage);
     LOAD_GL(glScissor);
     LOAD_GL(glShaderSource);
+    LOAD_GL(glStencilFunc);
+    LOAD_GL(glStencilFuncSeparate);
     LOAD_GL(glStencilMask);
+    LOAD_GL(glStencilMaskSeparate);
+    LOAD_GL(glStencilOp);
+    LOAD_GL(glStencilOpSeparate);
     LOAD_GL(glTexImage2D);
     LOAD_GL(glTexImage3D);
     LOAD_GL(glTexParameteri);
@@ -305,11 +331,16 @@ struct Context::Impl {
            glGetShaderiv && glGetShaderInfoLog && glGetShaderPrecisionFormat &&
            glCreateProgram && glAttachShader && glLinkProgram &&
            glGetProgramiv && glGetProgramInfoLog && glUseProgram &&
-           glGenBuffers && glBindBuffer && glBufferData &&
+           glGenBuffers && glBindBuffer && glBufferData && glBufferSubData &&
            glGetAttribLocation && glEnableVertexAttribArray &&
+           glGenerateMipmap &&
            glVertexAttribPointer && glViewport && glClearColor && glClear &&
            glDrawArrays && glFinish && glReadPixels && glGetIntegerv &&
-           glIsEnabled && glBlendEquationSeparate && glBlendFuncSeparate &&
+           glIsEnabled && glBlendColor && glBlendEquation &&
+           glBlendEquationSeparate && glBlendFunc && glBlendFuncSeparate &&
+           glLineWidth && glPolygonOffset && glSampleCoverage &&
+           glStencilFunc && glStencilFuncSeparate && glStencilMask &&
+           glStencilMaskSeparate && glStencilOp && glStencilOpSeparate &&
            glGetError;
   }
 };
@@ -818,6 +849,12 @@ void Context::bufferData(uint32_t target, size_t size, const void *data,
   makeCurrent();
   impl_->glBufferData(target, static_cast<GLsizeiptr>(size), data, usage);
 }
+void Context::bufferSubData(uint32_t target, size_t offset, size_t size,
+                            const void *data) {
+  makeCurrent();
+  impl_->glBufferSubData(target, static_cast<GLintptr>(offset),
+                         static_cast<GLsizeiptr>(size), data);
+}
 uint32_t Context::createFramebuffer() {
   makeCurrent();
   GLuint value = 0;
@@ -847,6 +884,10 @@ uint32_t Context::createTexture() {
 void Context::bindTexture(uint32_t target, uint32_t texture) {
   makeCurrent();
   impl_->glBindTexture(target, texture);
+}
+void Context::generateMipmap(uint32_t target) {
+  makeCurrent();
+  impl_->glGenerateMipmap(target);
 }
 uint32_t Context::createVertexArray() {
   makeCurrent();
@@ -883,6 +924,29 @@ void Context::vertexAttribDivisor(uint32_t index, uint32_t divisor) {
 void Context::activeTexture(uint32_t texture) {
   makeCurrent();
   impl_->glActiveTexture(texture);
+}
+void Context::blendColor(float red, float green, float blue, float alpha) {
+  makeCurrent();
+  impl_->glBlendColor(red, green, blue, alpha);
+}
+void Context::blendEquation(uint32_t mode) {
+  makeCurrent();
+  impl_->glBlendEquation(mode);
+}
+void Context::blendEquationSeparate(uint32_t modeRgb, uint32_t modeAlpha) {
+  makeCurrent();
+  impl_->glBlendEquationSeparate(modeRgb, modeAlpha);
+}
+void Context::blendFunc(uint32_t source, uint32_t destination) {
+  makeCurrent();
+  impl_->glBlendFunc(source, destination);
+}
+void Context::blendFuncSeparate(uint32_t sourceRgb, uint32_t destinationRgb,
+                                uint32_t sourceAlpha,
+                                uint32_t destinationAlpha) {
+  makeCurrent();
+  impl_->glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha,
+                             destinationAlpha);
 }
 void Context::clearDepth(float depth) {
   makeCurrent();
@@ -925,6 +989,10 @@ void Context::frontFace(uint32_t mode) {
   makeCurrent();
   impl_->glFrontFace(mode);
 }
+void Context::lineWidth(float width) {
+  makeCurrent();
+  impl_->glLineWidth(width);
+}
 void Context::pixelStorei(uint32_t parameter, int32_t value) {
   makeCurrent();
   // These three WebGL-only settings are handled during image unpacking. Typed
@@ -934,13 +1002,44 @@ void Context::pixelStorei(uint32_t parameter, int32_t value) {
   }
   impl_->glPixelStorei(parameter, value);
 }
+void Context::polygonOffset(float factor, float units) {
+  makeCurrent();
+  impl_->glPolygonOffset(factor, units);
+}
+void Context::sampleCoverage(float value, bool invert) {
+  makeCurrent();
+  impl_->glSampleCoverage(value, invert ? GL_TRUE : GL_FALSE);
+}
 void Context::scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
   makeCurrent();
   impl_->glScissor(x, y, width, height);
 }
+void Context::stencilFunc(uint32_t function, int32_t reference, uint32_t mask) {
+  makeCurrent();
+  impl_->glStencilFunc(function, reference, mask);
+}
+void Context::stencilFuncSeparate(uint32_t face, uint32_t function,
+                                  int32_t reference, uint32_t mask) {
+  makeCurrent();
+  impl_->glStencilFuncSeparate(face, function, reference, mask);
+}
 void Context::stencilMask(uint32_t mask) {
   makeCurrent();
   impl_->glStencilMask(mask);
+}
+void Context::stencilMaskSeparate(uint32_t face, uint32_t mask) {
+  makeCurrent();
+  impl_->glStencilMaskSeparate(face, mask);
+}
+void Context::stencilOp(uint32_t fail, uint32_t depthFail,
+                        uint32_t depthPass) {
+  makeCurrent();
+  impl_->glStencilOp(fail, depthFail, depthPass);
+}
+void Context::stencilOpSeparate(uint32_t face, uint32_t fail,
+                                uint32_t depthFail, uint32_t depthPass) {
+  makeCurrent();
+  impl_->glStencilOpSeparate(face, fail, depthFail, depthPass);
 }
 
 void Context::framebufferRenderbuffer(uint32_t target, uint32_t attachment,

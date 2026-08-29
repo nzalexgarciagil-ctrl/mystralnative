@@ -11,6 +11,7 @@
 #include "mystral/ui/blitz_ui.h"
 #endif
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -665,6 +666,47 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             return g_engine->newUndefined();
           }));
   engine->setProperty(
+      gl, "bufferSubData",
+      engine->newFunction(
+          "bufferSubData",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (!requireArguments(args, 3, "bufferSubData"))
+              return g_engine->newUndefined();
+            size_t byteLength = 0;
+            const auto *data = static_cast<const uint8_t *>(
+                g_engine->getArrayBufferData(args[2], &byteLength));
+            if (!data && byteLength > 0) {
+              g_engine->throwException(
+                  "bufferSubData requires an ArrayBuffer or TypedArray");
+              return g_engine->newUndefined();
+            }
+            size_t bytesPerElement = 1;
+            auto bytesPerElementValue =
+                g_engine->getProperty(args[2], "BYTES_PER_ELEMENT");
+            if (!g_engine->isUndefined(bytesPerElementValue)) {
+              bytesPerElement = static_cast<size_t>(
+                  g_engine->toNumber(bytesPerElementValue));
+            }
+            const size_t sourceOffset = args.size() > 3
+                ? static_cast<size_t>(g_engine->toNumber(args[3])) *
+                      bytesPerElement
+                : 0;
+            const size_t uploadSize = args.size() > 4
+                ? static_cast<size_t>(g_engine->toNumber(args[4])) *
+                      bytesPerElement
+                : byteLength - std::min(sourceOffset, byteLength);
+            if (sourceOffset > byteLength || uploadSize > byteLength - sourceOffset) {
+              g_engine->throwException("bufferSubData source range is out of bounds");
+              return g_engine->newUndefined();
+            }
+            capturedContext->bufferSubData(
+                toUint32(args[0]),
+                static_cast<size_t>(g_engine->toNumber(args[1])), uploadSize,
+                data ? data + sourceOffset : nullptr);
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
       gl, "createFramebuffer",
       engine->newFunction(
           "createFramebuffer",
@@ -718,6 +760,16 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             if (requireArguments(args, 2, "bindTexture"))
               capturedContext->bindTexture(toUint32(args[0]),
                                            unwrapGLObject(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "generateMipmap",
+      engine->newFunction(
+          "generateMipmap",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 1, "generateMipmap"))
+              capturedContext->generateMipmap(toUint32(args[0]));
             return g_engine->newUndefined();
           }));
   engine->setProperty(
@@ -796,6 +848,55 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
                             const std::vector<js::JSValueHandle> &args) {
             if (requireArguments(args, 1, "activeTexture"))
               capturedContext->activeTexture(toUint32(args[0]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blendColor",
+      engine->newFunction(
+          "blendColor", [capturedContext](
+                            void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 4, "blendColor"))
+              capturedContext->blendColor(toFloat(args[0]), toFloat(args[1]),
+                                          toFloat(args[2]), toFloat(args[3]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blendEquation",
+      engine->newFunction(
+          "blendEquation", [capturedContext](
+                               void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 1, "blendEquation"))
+              capturedContext->blendEquation(toUint32(args[0]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blendEquationSeparate",
+      engine->newFunction(
+          "blendEquationSeparate", [capturedContext](
+                                       void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "blendEquationSeparate"))
+              capturedContext->blendEquationSeparate(toUint32(args[0]),
+                                                      toUint32(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blendFunc",
+      engine->newFunction(
+          "blendFunc", [capturedContext](
+                           void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "blendFunc"))
+              capturedContext->blendFunc(toUint32(args[0]), toUint32(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blendFuncSeparate",
+      engine->newFunction(
+          "blendFuncSeparate", [capturedContext](
+                                   void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 4, "blendFuncSeparate"))
+              capturedContext->blendFuncSeparate(
+                  toUint32(args[0]), toUint32(args[1]),
+                  toUint32(args[2]), toUint32(args[3]));
             return g_engine->newUndefined();
           }));
   engine->setProperty(
@@ -894,6 +995,15 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             return g_engine->newUndefined();
           }));
   engine->setProperty(
+      gl, "lineWidth",
+      engine->newFunction(
+          "lineWidth", [capturedContext](
+                           void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 1, "lineWidth"))
+              capturedContext->lineWidth(toFloat(args[0]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
       gl, "pixelStorei",
       engine->newFunction(
           "pixelStorei",
@@ -901,6 +1011,25 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
                             const std::vector<js::JSValueHandle> &args) {
             if (requireArguments(args, 2, "pixelStorei"))
               capturedContext->pixelStorei(toUint32(args[0]), toInt32(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "polygonOffset",
+      engine->newFunction(
+          "polygonOffset", [capturedContext](
+                              void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "polygonOffset"))
+              capturedContext->polygonOffset(toFloat(args[0]), toFloat(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "sampleCoverage",
+      engine->newFunction(
+          "sampleCoverage", [capturedContext](
+                               void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "sampleCoverage"))
+              capturedContext->sampleCoverage(toFloat(args[0]),
+                                               g_engine->toBoolean(args[1]));
             return g_engine->newUndefined();
           }));
   engine->setProperty(
@@ -914,6 +1043,27 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             return g_engine->newUndefined();
           }));
   engine->setProperty(
+      gl, "stencilFunc",
+      engine->newFunction(
+          "stencilFunc", [capturedContext](
+                             void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 3, "stencilFunc"))
+              capturedContext->stencilFunc(toUint32(args[0]), toInt32(args[1]),
+                                           toUint32(args[2]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "stencilFuncSeparate",
+      engine->newFunction(
+          "stencilFuncSeparate", [capturedContext](
+                                     void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 4, "stencilFuncSeparate"))
+              capturedContext->stencilFuncSeparate(
+                  toUint32(args[0]), toUint32(args[1]), toInt32(args[2]),
+                  toUint32(args[3]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
       gl, "stencilMask",
       engine->newFunction(
           "stencilMask",
@@ -921,6 +1071,38 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
                             const std::vector<js::JSValueHandle> &args) {
             if (requireArguments(args, 1, "stencilMask"))
               capturedContext->stencilMask(toUint32(args[0]));
+            return g_engine->newUndefined();
+          }));
+
+  engine->setProperty(
+      gl, "stencilMaskSeparate",
+      engine->newFunction(
+          "stencilMaskSeparate", [capturedContext](
+                                     void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "stencilMaskSeparate"))
+              capturedContext->stencilMaskSeparate(toUint32(args[0]),
+                                                    toUint32(args[1]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "stencilOp",
+      engine->newFunction(
+          "stencilOp", [capturedContext](
+                           void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 3, "stencilOp"))
+              capturedContext->stencilOp(toUint32(args[0]), toUint32(args[1]),
+                                         toUint32(args[2]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "stencilOpSeparate",
+      engine->newFunction(
+          "stencilOpSeparate", [capturedContext](
+                                   void *, const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 4, "stencilOpSeparate"))
+              capturedContext->stencilOpSeparate(
+                  toUint32(args[0]), toUint32(args[1]), toUint32(args[2]),
+                  toUint32(args[3]));
             return g_engine->newUndefined();
           }));
 
