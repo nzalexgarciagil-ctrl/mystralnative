@@ -1876,8 +1876,11 @@ int runScript(const CLIOptions& opts) {
                     debugServer->broadcastEvent("frameRendered", "{\"frame\":" + std::to_string(frameCount) + "}");
                 }
 
-                // Small delay to prevent CPU spin
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                // Debug automation defaults to a small pacing delay. Performance
+                // probes can explicitly opt into the production uncapped loop.
+                if (!std::getenv("MYSTRAL_DEBUG_SERVER_UNCAPPED")) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
             }
 
             // Broadcast exit event

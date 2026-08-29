@@ -6,7 +6,9 @@
 
 #include "mystral/audio/audio_context.h"
 #include "mystral/js/engine.h"
+#include <initializer_list>
 #include <iostream>
+#include <utility>
 #include <unordered_map>
 
 namespace mystral {
@@ -233,6 +235,38 @@ js::JSValueHandle createGainNodeJS(js::Engine* engine, GainNode* nodePtr, js::JS
     return jsNode;
 }
 
+js::JSValueHandle createAudioParamJS(js::Engine* engine, double initialValue) {
+    auto parameter = engine->newObject();
+    engine->setProperty(parameter, "value", engine->newNumber(initialValue));
+    for (const char* method : {"setValueAtTime", "linearRampToValueAtTime",
+                               "exponentialRampToValueAtTime", "setTargetAtTime",
+                               "setValueCurveAtTime", "cancelScheduledValues",
+                               "cancelAndHoldAtTime"}) {
+        engine->setProperty(parameter, method,
+            engine->newFunction(method, [](void*, const std::vector<js::JSValueHandle>&) {
+                return g_jsEngine->newUndefined();
+            }));
+    }
+    auto setAudioParamPrototype = engine->getGlobalProperty("__mystralSetAudioParamPrototype");
+    if (engine->isFunction(setAudioParamPrototype)) {
+        engine->call(setAudioParamPrototype, engine->newUndefined(), {parameter});
+    }
+    return parameter;
+}
+
+js::JSValueHandle createConnectableAudioNodeJS(js::Engine* engine) {
+    auto node = engine->newObject();
+    engine->setProperty(node, "connect",
+        engine->newFunction("connect", [](void*, const std::vector<js::JSValueHandle>& args) {
+            return args.empty() ? g_jsEngine->newUndefined() : args[0];
+        }));
+    engine->setProperty(node, "disconnect",
+        engine->newFunction("disconnect", [](void*, const std::vector<js::JSValueHandle>&) {
+            return g_jsEngine->newUndefined();
+        }));
+    return node;
+}
+
 /**
  * Create AudioContext JS object
  */
@@ -258,6 +292,21 @@ js::JSValueHandle createAudioContextJS(js::Engine* engine, AudioContext* ctxPtr)
     auto destNode = engine->newObject();
     engine->setProperty(destNode, "maxChannelCount", engine->newNumber(2));
     engine->setProperty(jsCtx, "destination", destNode);
+
+    auto listener = engine->newObject();
+    for (const auto& [name, value] : std::initializer_list<std::pair<const char*, double>>{
+             {"positionX", 0}, {"positionY", 0}, {"positionZ", 0},
+             {"forwardX", 0}, {"forwardY", 0}, {"forwardZ", -1},
+             {"upX", 0}, {"upY", 1}, {"upZ", 0}}) {
+        engine->setProperty(listener, name, createAudioParamJS(engine, value));
+    }
+    for (const char* method : {"setPosition", "setOrientation"}) {
+        engine->setProperty(listener, method,
+            engine->newFunction(method, [](void*, const std::vector<js::JSValueHandle>&) {
+                return g_jsEngine->newUndefined();
+            }));
+    }
+    engine->setProperty(jsCtx, "listener", listener);
 
     // createBuffer(numberOfChannels, length, sampleRate)
     engine->setProperty(jsCtx, "createBuffer",
@@ -300,6 +349,35 @@ js::JSValueHandle createAudioContextJS(js::Engine* engine, AudioContext* ctxPtr)
             return jsNode;
         })
     );
+    engine->setProperty(jsCtx, "createPanner",
+        engine->newFunction("createPanner", [](void*, const std::vector<js::JSValueHandle>&) {
+            auto node = createConnectableAudioNodeJS(g_jsEngine);
+            for (const char* name : {"positionX", "positionY", "positionZ",
+                                     "orientationX", "orientationY", "orientationZ"}) {
+                g_jsEngine->setProperty(node, name, createAudioParamJS(g_jsEngine, 0));
+            }
+            g_jsEngine->setProperty(node, "panningModel", g_jsEngine->newString("equalpower"));
+            g_jsEngine->setProperty(node, "distanceModel", g_jsEngine->newString("inverse"));
+            g_jsEngine->setProperty(node, "refDistance", g_jsEngine->newNumber(1));
+            g_jsEngine->setProperty(node, "maxDistance", g_jsEngine->newNumber(10000));
+            g_jsEngine->setProperty(node, "rolloffFactor", g_jsEngine->newNumber(1));
+            g_jsEngine->setProperty(node, "coneInnerAngle", g_jsEngine->newNumber(360));
+            g_jsEngine->setProperty(node, "coneOuterAngle", g_jsEngine->newNumber(360));
+            g_jsEngine->setProperty(node, "coneOuterGain", g_jsEngine->newNumber(0));
+            for (const char* method : {"setPosition", "setOrientation"}) {
+                g_jsEngine->setProperty(node, method,
+                    g_jsEngine->newFunction(method, [](void*, const std::vector<js::JSValueHandle>&) {
+                        return g_jsEngine->newUndefined();
+                    }));
+            }
+            return node;
+        }));
+    engine->setProperty(jsCtx, "createStereoPanner",
+        engine->newFunction("createStereoPanner", [](void*, const std::vector<js::JSValueHandle>&) {
+            auto node = createConnectableAudioNodeJS(g_jsEngine);
+            g_jsEngine->setProperty(node, "pan", createAudioParamJS(g_jsEngine, 0));
+            return node;
+        }));
 
     // decodeAudioData(arrayBuffer) -> Promise<AudioBuffer>
     engine->setProperty(jsCtx, "decodeAudioData",

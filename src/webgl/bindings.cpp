@@ -37,6 +37,9 @@ double g_debugCompositeMs = 0.0;
 double g_debugSwapMs = 0.0;
 uint64_t g_alphaDebugFrames = 0;
 uint64_t g_contextDebugFrames = 0;
+uint64_t g_presentedColorFrames = 0;
+std::chrono::steady_clock::time_point g_firstColorPresentation;
+std::chrono::steady_clock::time_point g_lastColorPresentation;
 std::vector<std::unique_ptr<Context>> g_contexts;
 std::vector<uint64_t> g_presentedContentVersions;
 
@@ -347,6 +350,9 @@ bool initBindings(js::Engine *engine, bool debug) {
   g_debugSwapMs = 0.0;
   g_alphaDebugFrames = 0;
   g_contextDebugFrames = 0;
+  g_presentedColorFrames = 0;
+  g_firstColorPresentation = {};
+  g_lastColorPresentation = {};
 
   SDL_Window *sdlWindow = platform::getSDLWindow();
   if (sdlWindow) {
@@ -358,7 +364,7 @@ bool initBindings(js::Engine *engine, bool debug) {
     std::cout << "[WebGL] Native window: " << g_nativeWindow << std::endl;
   }
 
-  return engine->evalScript(R"JS(
+  const bool initialized = engine->evalScript(R"JS(
 if (typeof globalThis.WebGLRenderingContext === "undefined") {
   globalThis.WebGLRenderingContext = class WebGLRenderingContext {};
 }
@@ -381,7 +387,43 @@ globalThis.__mystralTraceMissingWebGL = value => new Proxy(value, {
   }
 });
 )JS",
-                            "<webgl-bindings>");
+                                                   "<webgl-bindings>");
+  if (!initialized) {
+    return false;
+  }
+  engine->setGlobalProperty(
+      "__mystralGetPresentationStats",
+      engine->newFunction(
+          "__mystralGetPresentationStats",
+          [](void *, const std::vector<js::JSValueHandle> &) {
+            const double elapsedMs = g_presentedColorFrames > 1
+                ? std::chrono::duration<double, std::milli>(
+                      g_lastColorPresentation - g_firstColorPresentation)
+                      .count()
+                : 0.0;
+            auto result = g_engine->newObject();
+            g_engine->setProperty(result, "frames",
+                                  g_engine->newNumber(g_presentedColorFrames));
+            g_engine->setProperty(result, "elapsedMs",
+                                  g_engine->newNumber(elapsedMs));
+            g_engine->setProperty(
+                result, "fps",
+                g_engine->newNumber(elapsedMs > 0.0
+                    ? (g_presentedColorFrames - 1) * 1000.0 / elapsedMs
+                    : 0.0));
+            return result;
+          }));
+  engine->setGlobalProperty(
+      "__mystralResetPresentationStats",
+      engine->newFunction(
+          "__mystralResetPresentationStats",
+          [](void *, const std::vector<js::JSValueHandle> &) {
+            g_presentedColorFrames = 0;
+            g_firstColorPresentation = {};
+            g_lastColorPresentation = {};
+            return g_engine->newUndefined();
+          }));
+  return true;
 }
 
 void presentContexts(bool force) {
@@ -400,6 +442,12 @@ void presentContexts(bool force) {
       continue;
     }
     if (contentChanged) {
+      const auto presentationTime = std::chrono::steady_clock::now();
+      if (g_presentedColorFrames == 0) {
+        g_firstColorPresentation = presentationTime;
+      }
+      g_lastColorPresentation = presentationTime;
+      ++g_presentedColorFrames;
       if (!context->retainDefaultFramebuffer() && !g_presentFailureLogged) {
         std::cerr << "[WebGL] Could not retain game framebuffer" << std::endl;
         g_presentFailureLogged = true;
@@ -514,6 +562,9 @@ void shutdownBindings() {
   g_debugSwapMs = 0.0;
   g_alphaDebugFrames = 0;
   g_contextDebugFrames = 0;
+  g_presentedColorFrames = 0;
+  g_firstColorPresentation = {};
+  g_lastColorPresentation = {};
 }
 
 js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,

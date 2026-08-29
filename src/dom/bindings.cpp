@@ -311,6 +311,7 @@ const installDOMMethods = (node, suppressBridge = false) => {
     };
     exposeNamedElement(node);
     node.ownerDocument = document;
+    if (node.assignedSlot === undefined) node.assignedSlot = null;
     if (node.nodeType === 1 && String(node.localName || '').toLowerCase() === 'canvas' &&
         typeof __mystralRequestPointerLock === 'function') {
         node.requestPointerLock ||= function(options) {

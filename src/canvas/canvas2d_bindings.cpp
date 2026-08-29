@@ -315,6 +315,21 @@ js::JSValueHandle createCanvas2DJSObject(js::Engine* engine, Canvas2DContext* ct
         })
     );
 
+    // rect(x, y, width, height)
+    engine->setProperty(jsCtx, "rect",
+        engine->newFunction("rect", [capturedCtx](void* c, const std::vector<js::JSValueHandle>& args) {
+            if (capturedCtx && args.size() >= 4) {
+                capturedCtx->rect(
+                    static_cast<float>(g_jsEngine->toNumber(args[0])),
+                    static_cast<float>(g_jsEngine->toNumber(args[1])),
+                    static_cast<float>(g_jsEngine->toNumber(args[2])),
+                    static_cast<float>(g_jsEngine->toNumber(args[3]))
+                );
+            }
+            return g_jsEngine->newUndefined();
+        })
+    );
+
     // closePath()
     engine->setProperty(jsCtx, "closePath",
         engine->newFunction("closePath", [capturedCtx](void* c, const std::vector<js::JSValueHandle>& args) {
