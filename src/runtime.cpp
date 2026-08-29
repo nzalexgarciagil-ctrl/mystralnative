@@ -162,7 +162,7 @@ namespace webgpu {
     bool initBindings(js::Engine* engine, void* wgpuInstance, void* wgpuDevice, void* wgpuQueue, void* wgpuSurface, uint32_t surfaceFormat, uint32_t width, uint32_t height, bool debug = false);
     void setOffscreenTexture(void* texture, void* textureView);
     void beginDawnFrame();
-    void endDawnFrame();
+    void endDawnFrame(bool compositeCanvas2D = true);
 }
 
 /**
@@ -821,6 +821,9 @@ public:
     }
 
     bool pollEvents() override {
+        auto debugPhaseStart = config_.debug
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         // Poll SDL events through our platform layer (skip in no-SDL mode)
         if (!config_.noSdl) {
             if (!platform::pollEvents()) {
@@ -869,24 +872,71 @@ public:
         processMicrotasks();
 
         // Begin frame — enables per-frame allocation tracking
+        if (config_.debug) {
+            const auto now = std::chrono::steady_clock::now();
+            debugFrameTiming_.housekeepingMs +=
+                std::chrono::duration<double, std::milli>(now - debugPhaseStart).count();
+            debugPhaseStart = now;
+        }
         jsEngine_->beginFrame();
         webgpu::beginDawnFrame();
 
         // Execute requestAnimationFrame callbacks (renders a frame)
         executeAnimationFrameCallbacks();
+        if (config_.debug) {
+            const auto now = std::chrono::steady_clock::now();
+            debugFrameTiming_.rafMs +=
+                std::chrono::duration<double, std::milli>(now - debugPhaseStart).count();
+            debugPhaseStart = now;
+        }
 
 #ifdef MYSTRAL_HAS_BLITZ_UI
         ui::processBlitzUiFrame();
 #endif
+        if (config_.debug) {
+            const auto now = std::chrono::steady_clock::now();
+            debugFrameTiming_.uiMs +=
+                std::chrono::duration<double, std::milli>(now - debugPhaseStart).count();
+            debugPhaseStart = now;
+        }
 
 #ifdef MYSTRAL_HAS_WEBGL
         // WebGL drawing buffers are presented at the frame-compositing boundary.
         webgl::presentContexts();
 #endif
+        if (config_.debug) {
+            const auto now = std::chrono::steady_clock::now();
+            debugFrameTiming_.presentMs +=
+                std::chrono::duration<double, std::milli>(now - debugPhaseStart).count();
+            debugPhaseStart = now;
+        }
 
         // Free non-protected handles, per-frame native allocations, and Dawn resources
         jsEngine_->clearFrameHandles();
+#ifdef MYSTRAL_HAS_WEBGL
+        webgpu::endDawnFrame(!webgl::hasWindowContext());
+#else
         webgpu::endDawnFrame();
+#endif
+        if (config_.debug) {
+            const auto now = std::chrono::steady_clock::now();
+            debugFrameTiming_.cleanupMs +=
+                std::chrono::duration<double, std::milli>(now - debugPhaseStart).count();
+            if (++debugFrameTiming_.frames % 120 == 0) {
+                std::cout << "[Mystral] Frame timing housekeeping="
+                          << debugFrameTiming_.housekeepingMs / 120.0
+                          << " ms raf=" << debugFrameTiming_.rafMs / 120.0
+                          << " ms ui=" << debugFrameTiming_.uiMs / 120.0
+                          << " ms present=" << debugFrameTiming_.presentMs / 120.0
+                          << " ms cleanup=" << debugFrameTiming_.cleanupMs / 120.0
+                          << " ms" << std::endl;
+                debugFrameTiming_.housekeepingMs = 0.0;
+                debugFrameTiming_.rafMs = 0.0;
+                debugFrameTiming_.uiMs = 0.0;
+                debugFrameTiming_.presentMs = 0.0;
+                debugFrameTiming_.cleanupMs = 0.0;
+            }
+        }
 
         // TODO: Translate to Web events via InputShim
         // TODO: Dispatch to JS
@@ -4055,6 +4105,15 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
             jsEngine_->processMicrotasks();
         }
     }
+
+    struct DebugFrameTiming {
+        uint64_t frames = 0;
+        double housekeepingMs = 0.0;
+        double rafMs = 0.0;
+        double uiMs = 0.0;
+        double presentMs = 0.0;
+        double cleanupMs = 0.0;
+    } debugFrameTiming_;
 
     RuntimeConfig config_;
     bool running_;

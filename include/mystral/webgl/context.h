@@ -53,6 +53,7 @@ public:
   void *nativeD3D11Device();
   uint32_t importD3D11Texture(void *nativeTexture);
   bool compositeTexture(uint32_t texture);
+  bool compositePixels(const uint8_t *pixels, uint32_t width, uint32_t height);
 
   bool isInitialized() const;
   bool isWindowSurface() const;
@@ -190,6 +191,7 @@ ContextAttributes
 contextAttributesFromJS(js::Engine *engine,
                         const std::vector<js::JSValueHandle> &args);
 void presentContexts();
+bool hasWindowContext();
 void shutdownBindings();
 js::JSValueHandle
 createContextJSObject(js::Engine *engine, uint32_t width, uint32_t height,

@@ -12,10 +12,15 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace mystral::webgpu {
+bool compositeCanvas2DToWebGL(webgl::Context &context);
+}
 
 namespace mystral::webgl {
 
@@ -26,6 +31,9 @@ bool g_debug = false;
 void *g_nativeWindow = nullptr;
 bool g_windowContextClaimed = false;
 bool g_presentFailureLogged = false;
+uint64_t g_debugPresentFrames = 0;
+double g_debugCompositeMs = 0.0;
+double g_debugSwapMs = 0.0;
 std::vector<std::unique_ptr<Context>> g_contexts;
 
 uint32_t toUint32(js::JSValueHandle value) {
@@ -322,6 +330,9 @@ bool initBindings(js::Engine *engine, bool debug) {
   g_debug = debug;
   g_windowContextClaimed = false;
   g_presentFailureLogged = false;
+  g_debugPresentFrames = 0;
+  g_debugCompositeMs = 0.0;
+  g_debugSwapMs = 0.0;
 
   SDL_Window *sdlWindow = platform::getSDLWindow();
   if (sdlWindow) {
@@ -353,6 +364,12 @@ void presentContexts() {
     if (!context->isWindowSurface()) {
       continue;
     }
+    const auto compositeStart = std::chrono::steady_clock::now();
+    if (!mystral::webgpu::compositeCanvas2DToWebGL(*context) &&
+        !g_presentFailureLogged) {
+      std::cerr << "[WebGL] Canvas2D composition failed" << std::endl;
+      g_presentFailureLogged = true;
+    }
 #ifdef MYSTRAL_HAS_BLITZ_UI
     if (mystral::ui::isBlitzUiActive() &&
         !mystral::ui::compositeBlitzUi(*context) &&
@@ -361,12 +378,29 @@ void presentContexts() {
       g_presentFailureLogged = true;
     }
 #endif
+    const auto swapStart = std::chrono::steady_clock::now();
     if (!context->present() && !g_presentFailureLogged) {
       std::cerr << "[WebGL] ANGLE window presentation failed" << std::endl;
       g_presentFailureLogged = true;
     }
+    if (g_debug) {
+      const auto finished = std::chrono::steady_clock::now();
+      g_debugCompositeMs += std::chrono::duration<double, std::milli>(
+          swapStart - compositeStart).count();
+      g_debugSwapMs += std::chrono::duration<double, std::milli>(
+          finished - swapStart).count();
+      if (++g_debugPresentFrames % 120 == 0) {
+        std::cout << "[WebGL] Present timing composite="
+                  << g_debugCompositeMs / 120.0 << " ms swap="
+                  << g_debugSwapMs / 120.0 << " ms" << std::endl;
+        g_debugCompositeMs = 0.0;
+        g_debugSwapMs = 0.0;
+      }
+    }
   }
 }
+
+bool hasWindowContext() { return g_windowContextClaimed; }
 
 void shutdownBindings() {
   g_contexts.clear();
@@ -374,6 +408,9 @@ void shutdownBindings() {
   g_nativeWindow = nullptr;
   g_windowContextClaimed = false;
   g_presentFailureLogged = false;
+  g_debugPresentFrames = 0;
+  g_debugCompositeMs = 0.0;
+  g_debugSwapMs = 0.0;
 }
 
 js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
@@ -656,8 +693,16 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             } else {
               data = g_engine->getArrayBufferData(args[1], &size);
               if (!data) {
+                std::string sourceType = "unknown";
+                auto constructor = g_engine->getProperty(args[1], "constructor");
+                if (!g_engine->isUndefined(constructor)) {
+                  auto name = g_engine->getProperty(constructor, "name");
+                  if (!g_engine->isUndefined(name)) {
+                    sourceType = g_engine->toString(name);
+                  }
+                }
                 g_engine->throwException(
-                    "bufferData requires a size, ArrayBuffer, or TypedArray");
+                    ("bufferData unsupported source type: " + sourceType).c_str());
                 return g_engine->newUndefined();
               }
             }
@@ -1548,6 +1593,7 @@ contextAttributesFromJS(js::Engine *, const std::vector<js::JSValueHandle> &) {
 }
 bool initBindings(js::Engine *, bool) { return false; }
 void presentContexts() {}
+bool hasWindowContext() { return false; }
 void shutdownBindings() {}
 js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t, uint32_t,
                                         const ContextAttributes &) {

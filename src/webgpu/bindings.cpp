@@ -5179,6 +5179,22 @@ static WGPUSampler g_canvas2DSampler = nullptr;
 static uint32_t g_canvas2DTextureWidth = 0;
 static uint32_t g_canvas2DTextureHeight = 0;
 
+#ifdef MYSTRAL_HAS_WEBGL
+bool compositeCanvas2DToWebGL(webgl::Context &context) {
+    if (!g_mainCanvas2DContext) {
+        return true;
+    }
+    const uint8_t* pixels = g_mainCanvas2DContext->getPixelData();
+    const int width = g_mainCanvas2DContext->getWidth();
+    const int height = g_mainCanvas2DContext->getHeight();
+    if (!pixels || width <= 0 || height <= 0) {
+        return true;
+    }
+    return context.compositePixels(pixels, static_cast<uint32_t>(width),
+                                   static_cast<uint32_t>(height));
+}
+#endif
+
 void compositeCanvas2DToWebGPU() {
     if (!g_mainCanvas2DContext || !g_device || !g_queue || !g_surface) {
         return;
@@ -5503,9 +5519,12 @@ void invokeVideoCaptureCallback(WGPUTexture texture, uint32_t width, uint32_t he
     }
 }
 
-void endDawnFrame() {
-    // Composite Canvas 2D content to WebGPU if the main canvas uses 2D context
-    compositeCanvas2DToWebGPU();
+void endDawnFrame(bool compositeCanvas2D) {
+    // ANGLE owns the window when a visible WebGL context exists. Presenting a
+    // second Dawn swapchain would duplicate work and overwrite that frame.
+    if (compositeCanvas2D) {
+        compositeCanvas2DToWebGPU();
+    }
 
     // Tick the WebGPU device to process completed GPU work and free internal
     // resources (staging buffers, command encoder state, etc.). Without this,

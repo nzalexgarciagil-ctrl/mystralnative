@@ -15,6 +15,7 @@
 #include <GLES2/gl2ext.h>
 
 #include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <sstream>
 
@@ -65,6 +66,10 @@ struct Context::Impl {
   GLuint compositorProgram = 0;
   GLuint compositorVertexArray = 0;
   GLint compositorTextureUniform = -1;
+  GLuint canvas2DTexture = 0;
+  uint32_t canvas2DTextureWidth = 0;
+  uint32_t canvas2DTextureHeight = 0;
+  std::vector<uint8_t> canvas2DPreviousPixels;
 
   PFNEGLGETPROCADDRESSPROC eglGetProcAddress = nullptr;
   PFNEGLGETDISPLAYPROC eglGetDisplay = nullptr;
@@ -716,6 +721,86 @@ void main() { color = texture(uiTexture, vec2(uv.x, 1.0 - uv.y)); }
   scissorEnabled ? impl_->glEnable(GL_SCISSOR_TEST)
                  : impl_->glDisable(GL_SCISSOR_TEST);
   return impl_->glGetError() == GL_NO_ERROR;
+}
+
+bool Context::compositePixels(const uint8_t *pixels, uint32_t width,
+                              uint32_t height) {
+  if (!impl_ || !impl_->initialized || !pixels || width == 0 || height == 0 ||
+      !makeCurrent()) {
+    return false;
+  }
+
+  GLint previousActiveTexture = 0;
+  GLint previousTexture = 0;
+  GLint previousUnpackAlignment = 0;
+  GLint previousUnpackRowLength = 0;
+  impl_->glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+  impl_->glActiveTexture(GL_TEXTURE0);
+  impl_->glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+  impl_->glGetIntegerv(GL_UNPACK_ALIGNMENT, &previousUnpackAlignment);
+  impl_->glGetIntegerv(GL_UNPACK_ROW_LENGTH, &previousUnpackRowLength);
+
+  if (!impl_->canvas2DTexture) {
+    impl_->glGenTextures(1, &impl_->canvas2DTexture);
+    impl_->glBindTexture(GL_TEXTURE_2D, impl_->canvas2DTexture);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  } else {
+    impl_->glBindTexture(GL_TEXTURE_2D, impl_->canvas2DTexture);
+  }
+  impl_->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  if (impl_->canvas2DTextureWidth != width ||
+      impl_->canvas2DTextureHeight != height) {
+    impl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                        static_cast<GLsizei>(width),
+                        static_cast<GLsizei>(height), 0, GL_RGBA,
+                        GL_UNSIGNED_BYTE, pixels);
+    impl_->canvas2DTextureWidth = width;
+    impl_->canvas2DTextureHeight = height;
+    impl_->canvas2DPreviousPixels.assign(
+        pixels, pixels + static_cast<size_t>(width) * height * 4);
+  } else if (std::memcmp(
+                 pixels, impl_->canvas2DPreviousPixels.data(),
+                 static_cast<size_t>(width) * height * 4) != 0) {
+    static constexpr uint32_t tileSize = 64;
+    impl_->glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(width));
+    for (uint32_t y = 0; y < height; y += tileSize) {
+      const uint32_t tileHeight = std::min(tileSize, height - y);
+      for (uint32_t x = 0; x < width; x += tileSize) {
+        const uint32_t tileWidth = std::min(tileSize, width - x);
+        bool changed = false;
+        for (uint32_t row = 0; row < tileHeight && !changed; ++row) {
+          const size_t offset =
+              (static_cast<size_t>(y + row) * width + x) * 4;
+          changed = std::memcmp(pixels + offset,
+                                impl_->canvas2DPreviousPixels.data() + offset,
+                                static_cast<size_t>(tileWidth) * 4) != 0;
+        }
+        if (!changed) {
+          continue;
+        }
+        const size_t tileOffset = (static_cast<size_t>(y) * width + x) * 4;
+        impl_->glTexSubImage2D(
+            GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
+            static_cast<GLsizei>(tileWidth), static_cast<GLsizei>(tileHeight),
+            GL_RGBA, GL_UNSIGNED_BYTE, pixels + tileOffset);
+        for (uint32_t row = 0; row < tileHeight; ++row) {
+          const size_t offset =
+              (static_cast<size_t>(y + row) * width + x) * 4;
+          std::memcpy(impl_->canvas2DPreviousPixels.data() + offset,
+                      pixels + offset, static_cast<size_t>(tileWidth) * 4);
+        }
+      }
+    }
+  }
+
+  impl_->glPixelStorei(GL_UNPACK_ROW_LENGTH, previousUnpackRowLength);
+  impl_->glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
+  impl_->glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+  impl_->glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+  return compositeTexture(impl_->canvas2DTexture);
 }
 
 bool Context::isInitialized() const { return impl_ && impl_->initialized; }
