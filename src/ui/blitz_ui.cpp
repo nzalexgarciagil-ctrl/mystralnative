@@ -24,6 +24,7 @@ using SharedHandle = intptr_t (*)(const Bridge *);
 using FenceValue = uint64_t (*)(const Bridge *);
 using GetBoundsById = bool (*)(Bridge *, const char *, size_t, double *);
 using CreateElement = uint64_t (*)(Bridge *, const char *, size_t);
+using AppendNode = bool (*)(Bridge *, uint64_t, uint64_t);
 using AppendNodeById = bool (*)(Bridge *, const char *, size_t, uint64_t);
 using InsertNodeBefore = bool (*)(Bridge *, uint64_t, uint64_t);
 using SetNodeAttribute = bool (*)(Bridge *, uint64_t, const char *, size_t,
@@ -44,11 +45,15 @@ struct Api {
   FenceValue fenceValue = nullptr;
   GetBoundsById getBoundsById = nullptr;
   CreateElement createElement = nullptr;
+  CreateElement createTextNode = nullptr;
+  AppendNode appendNode = nullptr;
   AppendNodeById appendNodeById = nullptr;
+  AppendNodeById appendNodeByTag = nullptr;
   InsertNodeBefore insertNodeBefore = nullptr;
   SetNodeAttribute setNodeAttribute = nullptr;
   SetNodeText setNodeInnerHtml = nullptr;
   SetNodeAttribute setNodeStyle = nullptr;
+  SetNodeText setTextNode = nullptr;
   SetNodeText setNodeText = nullptr;
   RemoveNode removeNode = nullptr;
   SetTextById setTextById = nullptr;
@@ -60,9 +65,9 @@ struct Api {
 
   bool complete() const {
     return create && sharedHandle && fenceHandle && fenceValue &&
-           getBoundsById && createElement && appendNodeById &&
-           insertNodeBefore && setNodeAttribute && setNodeInnerHtml &&
-           setNodeStyle && setNodeText &&
+           getBoundsById && createElement && createTextNode && appendNode &&
+           appendNodeById && appendNodeByTag && insertNodeBefore && setNodeAttribute &&
+           setNodeInnerHtml && setNodeStyle && setTextNode && setNodeText &&
            removeNode &&
            setTextById &&
            setInnerHtmlById && setAttributeById && setStyleById && render &&
@@ -169,8 +174,15 @@ bool createBridge(const std::string &html, const std::string &css) {
   if (g_bridge) {
     return true;
   }
-  g_bridge = g_api.create(html.data(), html.size(), css.data(), css.size(),
-                          g_width, g_height);
+  // This document is composited over the game framebuffer. Browser page
+  // backgrounds sit behind the WebGL canvas and must not become an opaque UI
+  // layer when rendered into the shared texture.
+  const std::string overlayCss =
+      css +
+      "\nhtml,body{background:transparent!important;background-image:none!important;}"
+      "#instructionsFadeBG{display:none!important;}";
+  g_bridge = g_api.create(html.data(), html.size(), overlayCss.data(),
+                          overlayCss.size(), g_width, g_height);
   g_dirty = g_bridge != nullptr;
   return g_bridge != nullptr;
 }
@@ -242,6 +254,34 @@ void registerBindings() {
                 g_bridge, tagName.data(), tagName.size())));
           }));
   g_engine->setGlobalProperty(
+      "__blitzUiCreateTextNode",
+      g_engine->newFunction(
+          "__blitzUiCreateTextNode",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge) {
+              return g_engine->newNumber(0);
+            }
+            const std::string text = argumentString(args, 0);
+            return g_engine->newNumber(static_cast<double>(g_api.createTextNode(
+                g_bridge, text.data(), text.size())));
+          }));
+  g_engine->setGlobalProperty(
+      "__blitzUiAppendNode",
+      g_engine->newFunction(
+          "__blitzUiAppendNode",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newBoolean(false);
+            }
+            const auto parent =
+                static_cast<uint64_t>(g_engine->toNumber(args[0]));
+            const auto child =
+                static_cast<uint64_t>(g_engine->toNumber(args[1]));
+            const bool changed = g_api.appendNode(g_bridge, parent, child);
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
       "__blitzUiAppendNodeById",
       g_engine->newFunction(
           "__blitzUiAppendNodeById",
@@ -253,6 +293,21 @@ void registerBindings() {
             const auto handle = static_cast<uint64_t>(g_engine->toNumber(args[1]));
             const bool changed = g_api.appendNodeById(
                 g_bridge, parentId.data(), parentId.size(), handle);
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
+      "__blitzUiAppendNodeByTag",
+      g_engine->newFunction(
+          "__blitzUiAppendNodeByTag",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newBoolean(false);
+            }
+            const std::string parentTag = argumentString(args, 0);
+            const auto handle = static_cast<uint64_t>(g_engine->toNumber(args[1]));
+            const bool changed = g_api.appendNodeByTag(
+                g_bridge, parentTag.data(), parentTag.size(), handle);
             g_dirty |= changed;
             return g_engine->newBoolean(changed);
           }));
@@ -300,6 +355,22 @@ void registerBindings() {
             const bool changed = g_api.setNodeStyle(
                 g_bridge, handle, name.data(), name.size(), value.data(),
                 value.size());
+            g_dirty |= changed;
+            return g_engine->newBoolean(changed);
+          }));
+  g_engine->setGlobalProperty(
+      "__blitzUiSetTextNode",
+      g_engine->newFunction(
+          "__blitzUiSetTextNode",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newBoolean(false);
+            }
+            const auto handle =
+                static_cast<uint64_t>(g_engine->toNumber(args[0]));
+            const std::string text = argumentString(args, 1);
+            const bool changed = g_api.setTextNode(
+                g_bridge, handle, text.data(), text.size());
             g_dirty |= changed;
             return g_engine->newBoolean(changed);
           }));
@@ -387,7 +458,12 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
   g_api.fenceValue = loadExport<FenceValue>("blitz_ui_fence_value");
   g_api.getBoundsById = loadExport<GetBoundsById>("blitz_ui_get_bounds_by_id");
   g_api.createElement = loadExport<CreateElement>("blitz_ui_create_element");
+  g_api.createTextNode =
+      loadExport<CreateElement>("blitz_ui_create_text_node");
+  g_api.appendNode = loadExport<AppendNode>("blitz_ui_append_node");
   g_api.appendNodeById = loadExport<AppendNodeById>("blitz_ui_append_node_by_id");
+  g_api.appendNodeByTag =
+      loadExport<AppendNodeById>("blitz_ui_append_node_by_tag");
   g_api.insertNodeBefore =
       loadExport<InsertNodeBefore>("blitz_ui_insert_node_before");
   g_api.setNodeAttribute =
@@ -396,6 +472,7 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
       loadExport<SetNodeText>("blitz_ui_set_node_inner_html");
   g_api.setNodeStyle =
       loadExport<SetNodeAttribute>("blitz_ui_set_node_style");
+  g_api.setTextNode = loadExport<SetNodeText>("blitz_ui_set_text_node");
   g_api.setNodeText = loadExport<SetNodeText>("blitz_ui_set_node_text");
   g_api.removeNode = loadExport<RemoveNode>("blitz_ui_remove_node");
   g_api.setTextById = loadExport<SetTextById>("blitz_ui_set_text_by_id");

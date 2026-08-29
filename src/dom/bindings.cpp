@@ -103,6 +103,8 @@ bool initBindings(js::Engine *engine, bool debug) {
             }
 
             auto root = createJSNode(*tree, g_engine->newNull());
+            g_engine->setProperty(root, "__mystralStaticDocument",
+                                  g_engine->newBoolean(true));
             auto hydrate =
                 g_engine->getGlobalProperty("__mystralHydrateDOMTree");
             if (g_engine->isFunction(hydrate)) {
@@ -276,12 +278,23 @@ const cloneDOMNode = (node, deep = false) => {
     return installDOMMethods(clone);
 };
 )JS" R"JS(
-const installDOMMethods = node => {
+const installDOMMethods = (node, suppressBridge = false) => {
     Object.setPrototypeOf(node, nodePrototypeFor(node));
     node.childNodes ||= [];
     node.children ||= [];
     if (node.__mystralDomInstalled) return node;
     Object.defineProperty(node, '__mystralDomInstalled', { value: true });
+    suppressBridge ||= Boolean(node.__mystralStaticDocument);
+    if (!suppressBridge && !node.__blitzHandle) {
+        if (node.nodeType === 1 && typeof __blitzUiCreateElement === 'function') {
+            node.__blitzHandle = __blitzUiCreateElement(node.localName || node.tagName || 'div');
+            for (const [name, value] of Object.entries(node.attributes || {})) {
+                __blitzUiSetNodeAttribute?.(node.__blitzHandle, name, String(value));
+            }
+        } else if (node.nodeType === 3 && typeof __blitzUiCreateTextNode === 'function') {
+            node.__blitzHandle = __blitzUiCreateTextNode(String(node.data || ''));
+        }
+    }
     const bridgeId = () => String(node.id || node.attributes?.id || '');
     const bridgeHandle = () => Number(node.__blitzHandle || 0);
     const exposeNamedElement = candidate => {
@@ -375,6 +388,11 @@ const installDOMMethods = node => {
     };
     node.appendChild = function(child) {
         if (!child) return child;
+        if (child.nodeType === 11) {
+            const children = [...(child.childNodes || [])];
+            for (const fragmentChild of children) this.appendChild(fragmentChild);
+            return child;
+        }
         if (child.parentNode?.removeChild) {
             child.__blitzMoving = true;
             child.parentNode.removeChild(child);
@@ -390,14 +408,23 @@ const installDOMMethods = node => {
             previousSibling, nextSibling: null
         });
         const parentId = String(this.id || this.attributes?.id || '');
-        if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
+        if (this.__blitzHandle && child.__blitzHandle && typeof __blitzUiAppendNode === 'function') {
+            __blitzUiAppendNode(this.__blitzHandle, child.__blitzHandle);
+        } else if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
             __blitzUiAppendNodeById(parentId, child.__blitzHandle);
+        } else if (child.__blitzHandle && ['head', 'body'].includes(String(this.localName || '').toLowerCase()) && typeof __blitzUiAppendNodeByTag === 'function') {
+            __blitzUiAppendNodeByTag(this.localName, child.__blitzHandle);
         }
         return child;
     };
     node.append = function(...children) { for (const child of children) this.appendChild(child); };
     node.insertBefore = function(child, reference) {
         if (!reference) return this.appendChild(child);
+        if (child?.nodeType === 11) {
+            const children = [...(child.childNodes || [])];
+            for (const fragmentChild of children) this.insertBefore(fragmentChild, reference);
+            return child;
+        }
         const index = this.childNodes.indexOf(reference);
         if (index < 0) return this.appendChild(child);
         if (child.parentNode?.removeChild) {
@@ -417,12 +444,18 @@ const installDOMMethods = node => {
             const elementIndex = this.childNodes.slice(0, index).filter(node => node.nodeType === 1).length;
             this.children.splice(elementIndex, 0, child);
         }
+        let inserted = false;
         if (child.__blitzHandle && reference.__blitzHandle && typeof __blitzUiInsertNodeBefore === 'function') {
-            __blitzUiInsertNodeBefore(child.__blitzHandle, reference.__blitzHandle);
-        } else {
+            inserted = __blitzUiInsertNodeBefore(child.__blitzHandle, reference.__blitzHandle);
+        }
+        if (!inserted && this.__blitzHandle && child.__blitzHandle && typeof __blitzUiAppendNode === 'function') {
+            __blitzUiAppendNode(this.__blitzHandle, child.__blitzHandle);
+        } else if (!inserted) {
             const parentId = String(this.id || this.attributes?.id || '');
             if (parentId && child.__blitzHandle && typeof __blitzUiAppendNodeById === 'function') {
                 __blitzUiAppendNodeById(parentId, child.__blitzHandle);
+            } else if (child.__blitzHandle && ['head', 'body'].includes(String(this.localName || '').toLowerCase()) && typeof __blitzUiAppendNodeByTag === 'function') {
+                __blitzUiAppendNodeByTag(this.localName, child.__blitzHandle);
             }
         }
         return child;
@@ -477,6 +510,9 @@ const installDOMMethods = node => {
             set(value) {
                 const oldValue = currentData;
                 currentData = String(value);
+                if (node.__blitzHandle && typeof __blitzUiSetTextNode === 'function') {
+                    __blitzUiSetTextNode(node.__blitzHandle, currentData);
+                }
                 queueDOMMutation({ type: 'characterData', target: node, oldValue });
             }
         });
@@ -692,8 +728,12 @@ const installDOMMethods = node => {
         });
     }
     for (const child of node.childNodes) {
-        installDOMMethods(child);
+        installDOMMethods(child, suppressBridge);
         child.parentNode = node;
+        if (!suppressBridge && node.__blitzHandle && child.__blitzHandle &&
+            typeof __blitzUiAppendNode === 'function') {
+            __blitzUiAppendNode(node.__blitzHandle, child.__blitzHandle);
+        }
     }
     node.children = node.childNodes.filter(child => child.nodeType === 1);
     return node;

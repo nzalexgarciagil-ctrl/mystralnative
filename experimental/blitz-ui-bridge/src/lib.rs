@@ -266,6 +266,44 @@ impl Bridge {
         handle
     }
 
+    fn create_text_node(&mut self, text: &str) -> u64 {
+        let node_id = {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.create_text_node(text)
+        };
+        let handle = self.next_dynamic_handle;
+        self.next_dynamic_handle += 1;
+        self.dynamic_nodes.insert(handle, node_id);
+        handle
+    }
+
+    fn set_text_node(&mut self, handle: u64, text: &str) -> bool {
+        let Some(node_id) = self.dynamic_nodes.get(&handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.set_node_text(node_id, text);
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn append_node(&mut self, parent_handle: u64, child_handle: u64) -> bool {
+        let Some(parent) = self.dynamic_nodes.get(&parent_handle).copied() else {
+            return false;
+        };
+        let Some(child) = self.dynamic_nodes.get(&child_handle).copied() else {
+            return false;
+        };
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.append_children(parent, &[child]);
+        }
+        self.dirty = true;
+        true
+    }
+
     fn append_node_by_id(&mut self, parent_id: &str, child_handle: u64) -> bool {
         let Some(parent) = self.document.as_mut().get_element_by_id(parent_id) else {
             return false;
@@ -281,6 +319,27 @@ impl Bridge {
         true
     }
 
+    fn append_node_by_tag(&mut self, parent_tag: &str, child_handle: u64) -> bool {
+        let Some(child) = self.dynamic_nodes.get(&child_handle).copied() else {
+            return false;
+        };
+        let parent = match parent_tag.to_ascii_lowercase().as_str() {
+            "head" => self.document.as_ref().find_head_node(),
+            "body" => self.document.as_ref().find_body_node(),
+            _ => None,
+        };
+        let Some(parent) = parent else {
+            return false;
+        };
+        let parent = parent.id;
+        {
+            let mut mutator = self.document.as_mut().mutate();
+            mutator.append_children(parent, &[child]);
+        }
+        self.dirty = true;
+        true
+    }
+
     fn insert_node_before(&mut self, child_handle: u64, reference_handle: u64) -> bool {
         let Some(child) = self.dynamic_nodes.get(&child_handle).copied() else {
             return false;
@@ -288,6 +347,15 @@ impl Bridge {
         let Some(reference) = self.dynamic_nodes.get(&reference_handle).copied() else {
             return false;
         };
+        if self
+            .document
+            .as_ref()
+            .get_node(reference)
+            .and_then(|node| node.parent)
+            .is_none()
+        {
+            return false;
+        }
         {
             let mut mutator = self.document.as_mut().mutate();
             mutator.insert_nodes_before(reference, &[child]);
@@ -699,6 +767,44 @@ pub unsafe extern "C" fn blitz_ui_create_element(
     unsafe { (*bridge).create_element(tag_name) }
 }
 
+/// Creates a detached text node and returns its bridge-local handle.
+///
+/// # Safety
+///
+/// `bridge` must be live and `text` must reference readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_create_text_node(
+    bridge: *mut Bridge,
+    text: *const c_char,
+    text_len: usize,
+) -> u64 {
+    if bridge.is_null() || text.is_null() {
+        return 0;
+    }
+    let text = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+    let Ok(text) = std::str::from_utf8(text) else {
+        return 0;
+    };
+    unsafe { (*bridge).create_text_node(text) }
+}
+
+/// Appends one bridge-created node to another bridge-created parent.
+///
+/// # Safety
+///
+/// `bridge` must be live and both handles must come from this bridge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_append_node(
+    bridge: *mut Bridge,
+    parent_handle: u64,
+    child_handle: u64,
+) -> bool {
+    if bridge.is_null() {
+        return false;
+    }
+    unsafe { (*bridge).append_node(parent_handle, child_handle) }
+}
+
 /// Appends a bridge-created node to an existing parent selected by DOM ID.
 ///
 /// # Safety
@@ -720,6 +826,29 @@ pub unsafe extern "C" fn blitz_ui_append_node_by_id(
         return false;
     };
     unsafe { (*bridge).append_node_by_id(parent_id, child_handle) }
+}
+
+/// Appends a bridge-created node to the document's `head` or `body` element.
+///
+/// # Safety
+///
+/// `bridge` must be live, `parent_tag` must reference readable UTF-8 memory for
+/// its supplied length, and `child_handle` must come from this bridge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_append_node_by_tag(
+    bridge: *mut Bridge,
+    parent_tag: *const c_char,
+    parent_tag_len: usize,
+    child_handle: u64,
+) -> bool {
+    if bridge.is_null() || parent_tag.is_null() {
+        return false;
+    }
+    let parent_tag = unsafe { std::slice::from_raw_parts(parent_tag.cast::<u8>(), parent_tag_len) };
+    let Ok(parent_tag) = std::str::from_utf8(parent_tag) else {
+        return false;
+    };
+    unsafe { (*bridge).append_node_by_tag(parent_tag, child_handle) }
 }
 
 /// Inserts one bridge-created node before another.
@@ -812,6 +941,29 @@ pub unsafe extern "C" fn blitz_ui_set_node_style(
         return false;
     };
     unsafe { (*bridge).set_node_style(handle, name, value) }
+}
+
+/// Replaces the contents of a bridge-created text node.
+///
+/// # Safety
+///
+/// `bridge` and `handle` must be live. `text` must reference readable UTF-8
+/// memory for `text_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blitz_ui_set_text_node(
+    bridge: *mut Bridge,
+    handle: u64,
+    text: *const c_char,
+    text_len: usize,
+) -> bool {
+    if bridge.is_null() || text.is_null() {
+        return false;
+    }
+    let text = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
+    unsafe { (*bridge).set_text_node(handle, text) }
 }
 
 /// Replaces the text content of a bridge-created node.

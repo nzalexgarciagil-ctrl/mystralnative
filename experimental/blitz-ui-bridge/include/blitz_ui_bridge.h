@@ -36,10 +36,23 @@ BLITZ_UI_API uint64_t blitz_ui_create_element(
     BlitzUiBridge *bridge,
     const char *tag_name,
     size_t tag_name_len);
+BLITZ_UI_API uint64_t blitz_ui_create_text_node(
+    BlitzUiBridge *bridge,
+    const char *text,
+    size_t text_len);
+BLITZ_UI_API bool blitz_ui_append_node(
+    BlitzUiBridge *bridge,
+    uint64_t parent_handle,
+    uint64_t child_handle);
 BLITZ_UI_API bool blitz_ui_append_node_by_id(
     BlitzUiBridge *bridge,
     const char *parent_id,
     size_t parent_id_len,
+    uint64_t child_handle);
+BLITZ_UI_API bool blitz_ui_append_node_by_tag(
+    BlitzUiBridge *bridge,
+    const char *parent_tag,
+    size_t parent_tag_len,
     uint64_t child_handle);
 BLITZ_UI_API bool blitz_ui_insert_node_before(
     BlitzUiBridge *bridge,
@@ -64,6 +77,11 @@ BLITZ_UI_API bool blitz_ui_set_node_style(
     size_t name_len,
     const char *value,
     size_t value_len);
+BLITZ_UI_API bool blitz_ui_set_text_node(
+    BlitzUiBridge *bridge,
+    uint64_t handle,
+    const char *text,
+    size_t text_len);
 BLITZ_UI_API bool blitz_ui_set_node_text(
     BlitzUiBridge *bridge,
     uint64_t handle,
