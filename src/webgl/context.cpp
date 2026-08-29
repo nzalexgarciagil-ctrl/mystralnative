@@ -92,6 +92,7 @@ struct Context::Impl {
   PFNEGLCREATEPBUFFERSURFACEPROC eglCreatePbufferSurface = nullptr;
   PFNEGLCREATEWINDOWSURFACEPROC eglCreateWindowSurface = nullptr;
   PFNEGLMAKECURRENTPROC eglMakeCurrent = nullptr;
+  PFNEGLQUERYSURFACEPROC eglQuerySurface = nullptr;
   PFNEGLSWAPBUFFERSPROC eglSwapBuffers = nullptr;
   PFNEGLSWAPINTERVALPROC eglSwapInterval = nullptr;
   PFNEGLSURFACEATTRIBPROC eglSurfaceAttrib = nullptr;
@@ -242,6 +243,7 @@ struct Context::Impl {
     LOAD_EGL(eglCreatePbufferSurface);
     LOAD_EGL(eglCreateWindowSurface);
     LOAD_EGL(eglMakeCurrent);
+    LOAD_EGL(eglQuerySurface);
     LOAD_EGL(eglSwapBuffers);
     LOAD_EGL(eglSwapInterval);
     LOAD_EGL(eglSurfaceAttrib);
@@ -252,7 +254,8 @@ struct Context::Impl {
 
     if (!eglGetDisplay || !eglInitialize || !eglChooseConfig ||
         !eglCreateContext || !eglCreatePbufferSurface ||
-        !eglCreateWindowSurface || !eglMakeCurrent || !eglSwapBuffers ||
+        !eglCreateWindowSurface || !eglMakeCurrent || !eglQuerySurface ||
+        !eglSwapBuffers ||
         !eglSwapInterval || !eglDestroySurface || !eglDestroyContext ||
         !eglGetError) {
       return fail("ANGLE is missing a required EGL entry point");
@@ -490,6 +493,15 @@ bool Context::initialize(uint32_t width, uint32_t height,
                            ? "Could not create an ANGLE WebGL2 window surface"
                            : "Could not create an ANGLE WebGL2 drawing buffer");
   }
+  EGLint surfaceWidth = 0;
+  EGLint surfaceHeight = 0;
+  if (impl_->eglQuerySurface(impl_->display, impl_->surface, EGL_WIDTH,
+                             &surfaceWidth) &&
+      impl_->eglQuerySurface(impl_->display, impl_->surface, EGL_HEIGHT,
+                             &surfaceHeight)) {
+    impl_->width = static_cast<uint32_t>(surfaceWidth);
+    impl_->height = static_cast<uint32_t>(surfaceHeight);
+  }
 
   if (impl_->windowSurface && impl_->eglSurfaceAttrib) {
     impl_->eglSurfaceAttrib(impl_->display, impl_->surface, EGL_SWAP_BEHAVIOR,
@@ -645,11 +657,9 @@ bool Context::retainDefaultFramebuffer() {
     return false;
   }
 
-  GLint viewport[4] = {};
   GLint previousActiveTexture = 0;
   GLint previousTexture = 0;
   GLint previousReadFramebuffer = 0;
-  impl_->glGetIntegerv(GL_VIEWPORT, viewport);
   impl_->glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
   impl_->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
   impl_->glActiveTexture(GL_TEXTURE0);
@@ -659,20 +669,23 @@ bool Context::retainDefaultFramebuffer() {
     impl_->glGenTextures(1, &impl_->retainedColorTexture);
   }
   impl_->glBindTexture(GL_TEXTURE_2D, impl_->retainedColorTexture);
-  if (impl_->retainedWidth != static_cast<uint32_t>(viewport[2]) ||
-      impl_->retainedHeight != static_cast<uint32_t>(viewport[3])) {
+  if (impl_->retainedWidth != impl_->width ||
+      impl_->retainedHeight != impl_->height) {
     impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    impl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, viewport[2], viewport[3],
-                        0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    impl_->retainedWidth = static_cast<uint32_t>(viewport[2]);
-    impl_->retainedHeight = static_cast<uint32_t>(viewport[3]);
+    impl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                        static_cast<GLsizei>(impl_->width),
+                        static_cast<GLsizei>(impl_->height), 0, GL_RGBA,
+                        GL_UNSIGNED_BYTE, nullptr);
+    impl_->retainedWidth = impl_->width;
+    impl_->retainedHeight = impl_->height;
   }
   impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-  impl_->glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport[0], viewport[1],
-                            viewport[2], viewport[3]);
+  impl_->glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0,
+                            static_cast<GLsizei>(impl_->width),
+                            static_cast<GLsizei>(impl_->height));
 
   impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER,
                            static_cast<GLuint>(previousReadFramebuffer));
@@ -792,8 +805,8 @@ void main() { color = texture(uiTexture, vec2(uv.x, 1.0 - uv.y)); }
   impl_->glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
   impl_->glBindTexture(GL_TEXTURE_2D, texture);
   impl_->glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  impl_->glViewport(previousViewport[0], previousViewport[1],
-                    previousViewport[2], previousViewport[3]);
+  impl_->glViewport(0, 0, static_cast<GLsizei>(impl_->width),
+                    static_cast<GLsizei>(impl_->height));
   impl_->glDisable(GL_DEPTH_TEST);
   impl_->glDisable(GL_STENCIL_TEST);
   impl_->glDisable(GL_CULL_FACE);

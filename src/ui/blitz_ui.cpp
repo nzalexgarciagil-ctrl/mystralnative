@@ -1,6 +1,7 @@
 #include "mystral/ui/blitz_ui.h"
 #include "mystral/webgl/context.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -88,6 +89,7 @@ uint32_t g_width = 0;
 uint32_t g_height = 0;
 bool g_dirty = false;
 bool g_debug = false;
+double g_overlayContainingBlockHeight = 0.0;
 ID3D11Texture2D *g_sharedTexture = nullptr;
 ID3D11Fence *g_sharedFence = nullptr;
 ID3D11DeviceContext4 *g_fenceContext = nullptr;
@@ -223,6 +225,26 @@ void registerBindings() {
   registerIdValue("__blitzUiSetTextById", g_api.setTextById);
   registerIdValue("__blitzUiSetInnerHtmlById", g_api.setInnerHtmlById);
 
+  g_engine->setGlobalProperty(
+      "__blitzUiGetBoundsById",
+      g_engine->newFunction(
+          "__blitzUiGetBoundsById",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.empty()) {
+              return g_engine->newNull();
+            }
+            const std::string id = argumentString(args, 0);
+            double bounds[4] = {};
+            if (!g_api.getBoundsById(g_bridge, id.data(), id.size(), bounds)) {
+              return g_engine->newNull();
+            }
+            auto result = g_engine->newArray(4);
+            for (uint32_t index = 0; index < 4; ++index) {
+              g_engine->setPropertyIndex(result, index,
+                                         g_engine->newNumber(bounds[index]));
+            }
+            return result;
+          }));
   g_engine->setGlobalProperty(
       "__blitzUiElementsFromPoint",
       g_engine->newFunction(
@@ -535,6 +557,22 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
 bool processBlitzUiFrame() {
   if (g_bridge) {
     g_dirty |= g_api.pollResources(g_bridge);
+    double bounds[4] = {};
+    if (g_dirty && g_api.getBoundsById(g_bridge, "uiBase", 6, bounds) &&
+        bounds[3] > 0.0) {
+      if (std::abs(bounds[3] - g_overlayContainingBlockHeight) > 0.5) {
+        g_overlayContainingBlockHeight = bounds[3];
+      }
+      const std::string height =
+          std::to_string(g_overlayContainingBlockHeight) + "px";
+      constexpr const char *containers[] = {
+          "menuHolder", "mMenuHolDef", "menuHider", "mainMenuUIMount",
+          "instructionHider"};
+      for (const char *id : containers) {
+        g_dirty |= g_api.setStyleById(g_bridge, id, std::char_traits<char>::length(id),
+                                      "height", 6, height.data(), height.size());
+      }
+    }
   }
   if (g_bridge && g_dirty) {
     const double milliseconds = g_api.render(g_bridge);
@@ -573,6 +611,7 @@ void shutdownBlitzUi() {
   g_bridge = nullptr;
   g_engine = nullptr;
   g_dirty = false;
+  g_overlayContainingBlockHeight = 0.0;
   // The bridge DLL owns one process-lifetime WGPU graph. Do not unload it.
 }
 
