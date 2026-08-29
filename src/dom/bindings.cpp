@@ -168,6 +168,13 @@ if (typeof globalThis.CustomEvent === 'undefined') {
         }
     };
 }
+if (typeof globalThis.queueMicrotask === 'undefined') {
+    const resolvedMicrotaskPromise = Promise.resolve();
+    globalThis.queueMicrotask = callback => {
+        if (typeof callback !== 'function') throw new TypeError('queueMicrotask callback must be a function');
+        resolvedMicrotaskPromise.then(callback).catch(error => setTimeout(() => { throw error; }, 0));
+    };
+}
 
 const activeMutationObservers = new Set();
 const isObservedDescendant = (target, observedTarget) => {
@@ -231,7 +238,7 @@ if (typeof globalThis.MutationObserver === 'undefined') {
         _schedule() {
             if (this._scheduled) return;
             this._scheduled = true;
-            Promise.resolve().then(() => {
+            queueMicrotask(() => {
                 this._scheduled = false;
                 const records = this.takeRecords();
                 if (records.length) this._callback(records, this);

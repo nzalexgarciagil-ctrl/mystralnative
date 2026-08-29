@@ -1085,6 +1085,21 @@ private:
         context->Global()->Set(context, v8::String::NewFromUtf8(isolate_, "setTimeout").ToLocalChecked(), setTimeoutFn).Check();
         context->Global()->Set(context, v8::String::NewFromUtf8(isolate_, "clearTimeout").ToLocalChecked(), clearTimeoutFn).Check();
 
+        v8::Local<v8::Function> queueMicrotaskFn = v8::FunctionTemplate::New(
+            isolate_, [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+                v8::Isolate* isolate = info.GetIsolate();
+                if (info.Length() < 1 || !info[0]->IsFunction()) {
+                    isolate->ThrowException(v8::Exception::TypeError(
+                        v8::String::NewFromUtf8Literal(
+                            isolate, "queueMicrotask callback must be a function")));
+                    return;
+                }
+                isolate->EnqueueMicrotask(info[0].As<v8::Function>());
+            })->GetFunction(context).ToLocalChecked();
+        context->Global()->Set(
+            context, v8::String::NewFromUtf8Literal(isolate_, "queueMicrotask"),
+            queueMicrotaskFn).Check();
+
         // Intl stub (V8 was built without ICU, so Intl is not available)
         // Libraries like PixiJS check for Intl?.Segmenter and fall back gracefully
         v8::Local<v8::Object> intl = v8::Object::New(isolate_);
