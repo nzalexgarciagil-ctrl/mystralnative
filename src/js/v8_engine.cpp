@@ -461,13 +461,14 @@ public:
             return backingStore->Data();
         }
 
-        // Check if it's a TypedArray
-        if (val->IsTypedArray()) {
-            v8::Local<v8::TypedArray> typedArray = val.As<v8::TypedArray>();
-            v8::Local<v8::ArrayBuffer> arrayBuffer = typedArray->Buffer();
+        // Web APIs accept every ArrayBufferView, including TypedArrays and
+        // DataView. Respect the view's byte offset and bounded byte length.
+        if (val->IsArrayBufferView()) {
+            v8::Local<v8::ArrayBufferView> view = val.As<v8::ArrayBufferView>();
+            v8::Local<v8::ArrayBuffer> arrayBuffer = view->Buffer();
             std::shared_ptr<v8::BackingStore> backingStore = arrayBuffer->GetBackingStore();
-            if (size) *size = typedArray->ByteLength();
-            return static_cast<uint8_t*>(backingStore->Data()) + typedArray->ByteOffset();
+            if (size) *size = view->ByteLength();
+            return static_cast<uint8_t*>(backingStore->Data()) + view->ByteOffset();
         }
 
         if (size) *size = 0;
