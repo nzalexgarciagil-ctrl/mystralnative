@@ -1491,6 +1491,11 @@ private:
         const char* storagePolyfill = R"JS(
 // localStorage - backed by native C++ file storage
 (function() {
+    if (typeof globalThis.Storage === 'undefined') {
+        globalThis.Storage = class Storage {
+            constructor() { throw new TypeError('Illegal constructor'); }
+        };
+    }
     function createStorage(nativeBacked) {
         // In-memory store for sessionStorage (or fallback)
         var memStore = {};
@@ -1549,6 +1554,8 @@ private:
                 return memKeys.length;
             }
         };
+
+        Object.setPrototypeOf(storage, Storage.prototype);
 
         // Wrap with Proxy for bracket access (localStorage['key'] and localStorage.key)
         if (typeof Proxy !== 'undefined') {
