@@ -353,6 +353,36 @@ js::JSValueHandle createAudioContextJS(js::Engine* engine, AudioContext* ctxPtr)
         })
     );
 
+    // Wrap native state transitions with the browser Promise contract. The
+    // temporary global is consumed synchronously and may be reused by later
+    // AudioContext instances.
+    engine->setGlobalProperty("__audioContextTemp", jsCtx);
+    engine->evalScript(R"JS(
+(function(ctx) {
+    let state = 'suspended';
+    const nativeResume = ctx.resume.bind(ctx);
+    const nativeSuspend = ctx.suspend.bind(ctx);
+    const nativeClose = ctx.close.bind(ctx);
+    Object.defineProperty(ctx, 'state', {
+        configurable: true,
+        get() { return state; }
+    });
+    const transition = (nextState, operation) => {
+        operation();
+        if (state !== nextState) {
+            state = nextState;
+            if (typeof ctx.onstatechange === 'function') {
+                ctx.onstatechange(new Event('statechange'));
+            }
+        }
+        return Promise.resolve();
+    };
+    ctx.resume = () => transition('running', nativeResume);
+    ctx.suspend = () => transition('suspended', nativeSuspend);
+    ctx.close = () => transition('closed', nativeClose);
+})(__audioContextTemp);
+)JS", "audio-context-state.js");
+
     return jsCtx;
 }
 
