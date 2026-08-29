@@ -114,6 +114,13 @@ public:
             entry.second.Reset();
         }
         moduleCache_.clear();
+        for (auto* handle : callbackHandlePool_) {
+            g_protectedHandles.erase(handle);
+            handle->Reset();
+            delete handle;
+        }
+        callbackHandlePool_.clear();
+        availableCallbackHandles_.clear();
         for (auto& rejection : pendingPromiseRejections_) {
             rejection.promise.Reset();
             rejection.reason.Reset();
@@ -777,10 +784,17 @@ public:
     }
 
     void unprotect(JSValueHandle value) override {
-        // Remove from protected set, frame handles, and delete
+        // Remove from protected set and return callback-argument handles to
+        // their allocation-free pool. Other persistent handles retain their
+        // existing ownership path.
         g_protectedHandles.erase(value.ptr);
         frameHandles_.erase((v8::Persistent<v8::Value>*)value.ptr);
-        v8::Persistent<v8::Value>* persistent = (v8::Persistent<v8::Value>*)value.ptr;
+        auto* persistent = (v8::Persistent<v8::Value>*)value.ptr;
+        if (callbackHandlePool_.find(persistent) != callbackHandlePool_.end()) {
+            persistent->Reset();
+            availableCallbackHandles_.push_back(persistent);
+            return;
+        }
         persistent->Reset();
         delete persistent;
     }
@@ -1135,6 +1149,29 @@ private:
         }
     }
 
+    v8::Persistent<v8::Value>* acquireCallbackHandle(
+        v8::Local<v8::Value> value) {
+        v8::Persistent<v8::Value>* handle = nullptr;
+        if (!availableCallbackHandles_.empty()) {
+            handle = availableCallbackHandles_.back();
+            availableCallbackHandles_.pop_back();
+        } else {
+            handle = new v8::Persistent<v8::Value>();
+            callbackHandlePool_.insert(handle);
+        }
+        handle->Reset(isolate_, value);
+        return handle;
+    }
+
+    bool isCallbackHandle(v8::Persistent<v8::Value>* handle) const {
+        return callbackHandlePool_.find(handle) != callbackHandlePool_.end();
+    }
+
+    void releaseCallbackHandle(v8::Persistent<v8::Value>* handle) {
+        handle->Reset();
+        availableCallbackHandles_.push_back(handle);
+    }
+
     static void nativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
         v8::Isolate* isolate = info.GetIsolate();
         v8::HandleScope handle_scope(isolate);
@@ -1152,7 +1189,7 @@ private:
         std::vector<JSValueHandle> args;
         args.reserve(info.Length());
         for (int i = 0; i < info.Length(); i++) {
-            v8::Persistent<v8::Value>* persistent = new v8::Persistent<v8::Value>(isolate, info[i]);
+            auto* persistent = engine->acquireCallbackHandle(info[i]);
             args.push_back({persistent, isolate});
         }
 
@@ -1165,20 +1202,19 @@ private:
             info.GetReturnValue().Set(resPersistent->Get(isolate));
         }
 
-        // Clean up argument handles (but skip protected ones and the result if it's an arg)
+        // Return callback argument handles to the pool after V8 has copied the
+        // return value. Protected handles stay live until unprotect().
         for (auto& arg : args) {
-            // Check if this handle was protected by the native function
             if (g_protectedHandles.find(arg.ptr) != g_protectedHandles.end()) {
-                // Skip - the native function wants to keep this handle
                 continue;
             }
-            // Skip if this arg was returned (we already extracted its value above)
-            if (arg.ptr == result.ptr) {
-                continue;
+            auto* persistent = (v8::Persistent<v8::Value>*)arg.ptr;
+            if (engine->isCallbackHandle(persistent)) {
+                engine->releaseCallbackHandle(persistent);
+            } else {
+                persistent->Reset();
+                delete persistent;
             }
-            v8::Persistent<v8::Value>* persistent = (v8::Persistent<v8::Value>*)arg.ptr;
-            persistent->Reset();
-            delete persistent;
         }
 
         // Clean up result handle if it wasn't one of the args
@@ -1277,6 +1313,8 @@ private:
     std::unordered_map<std::string, v8::Global<v8::Module>> moduleCache_;
     std::unordered_map<int, std::string> moduleIdToPath_;  // Reverse lookup: module hash -> path
     std::unordered_set<v8::Persistent<v8::Value>*> frameHandles_;  // Handles to free at end of frame
+    std::unordered_set<v8::Persistent<v8::Value>*> callbackHandlePool_;
+    std::vector<v8::Persistent<v8::Value>*> availableCallbackHandles_;
     std::vector<NativeFunction*> frameNativeFunctions_;  // NativeFunction allocations to free at end of frame
     std::vector<PendingPromiseRejection> pendingPromiseRejections_;
     bool inFrame_ = false;  // True during animation frame execution
