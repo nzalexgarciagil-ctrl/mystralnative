@@ -671,6 +671,7 @@ const installDOMMethods = node => {
         };
         styleTarget.removeProperty = function(name) {
             name = String(name);
+            if (!(name in styleTarget)) return '';
             const previous = styleTarget[name] || '';
             delete styleTarget[name];
             mirrorStyle(name, '');
@@ -678,10 +679,14 @@ const installDOMMethods = node => {
         };
         node.style = new Proxy(styleTarget, {
             set(target, name, value) {
-                target[name] = value;
-                if (typeof name === 'string' && name !== 'setProperty' && name !== 'removeProperty') {
-                    mirrorStyle(name, String(value));
+                if (typeof name !== 'string' || name === 'setProperty' || name === 'removeProperty') {
+                    target[name] = value;
+                    return true;
                 }
+                const normalized = String(value);
+                if (target[name] === normalized) return true;
+                target[name] = normalized;
+                mirrorStyle(name, normalized);
                 return true;
             }
         });
