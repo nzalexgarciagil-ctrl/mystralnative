@@ -381,6 +381,57 @@ const installDOMMethods = (node, suppressBridge = false) => {
             : { type: 'click', bubbles: true, cancelable: true };
         return this.dispatchEvent(event);
     };
+    node.animate = function(keyframes, options = {}) {
+        if (typeof options === 'number') options = { duration: options };
+        const frames = Array.isArray(keyframes) ? keyframes : [keyframes || {}];
+        const duration = Math.max(0, Number(options.duration) || 0);
+        const delay = Math.max(0, Number(options.delay) || 0);
+        let startedAt = performance.now() + delay;
+        let timer = null;
+        let settled = false;
+        let resolveFinished;
+        const finished = new Promise(resolve => { resolveFinished = resolve; });
+        const applyFrame = frame => {
+            if (!frame || !node.style) return;
+            for (const [name, value] of Object.entries(frame)) {
+                if (!['offset', 'easing', 'composite'].includes(name)) node.style[name] = value;
+            }
+        };
+        const animation = {
+            onfinish: null,
+            oncancel: null,
+            playState: delay > 0 ? 'pending' : 'running',
+            playbackRate: 1,
+            finished,
+            cancel() {
+                if (timer !== null) clearTimeout(timer);
+                this.playState = 'idle';
+                if (!settled) { settled = true; resolveFinished(this); }
+                if (typeof this.oncancel === 'function') this.oncancel({ type: 'cancel', target: this });
+            },
+            finish() {
+                if (timer !== null) clearTimeout(timer);
+                applyFrame(frames[frames.length - 1]);
+                this.playState = 'finished';
+                if (!settled) { settled = true; resolveFinished(this); }
+                if (typeof this.onfinish === 'function') this.onfinish({ type: 'finish', target: this });
+            },
+            play() { if (this.playState !== 'finished') this.playState = 'running'; },
+            pause() { this.playState = 'paused'; }
+        };
+        Object.defineProperty(animation, 'currentTime', {
+            configurable: true,
+            get() {
+                if (this.playState === 'finished') return duration;
+                if (this.playState === 'idle') return null;
+                return Math.max(0, Math.min(duration, performance.now() - startedAt));
+            },
+            set(value) { startedAt = performance.now() - Math.max(0, Number(value) || 0); }
+        });
+        if (options.fill === 'backwards' || options.fill === 'both') applyFrame(frames[0]);
+        timer = setTimeout(() => animation.finish(), delay + duration);
+        return animation;
+    };
     node.focus = function() { document.activeElement = this; this.dispatchEvent({ type: 'focus' }); };
     node.blur = function() {
         if (document.activeElement === this) document.activeElement = null;
@@ -577,7 +628,14 @@ const installDOMMethods = (node, suppressBridge = false) => {
                 currentId = value;
                 exposeNamedElement(this);
             } else if (name === 'class') currentClass = value;
-            else this[name] = value;
+            else if (name === 'style' && this.style && typeof this.style === 'object') {
+                for (const declaration of value.split(';')) {
+                    const separator = declaration.indexOf(':');
+                    if (separator < 0) continue;
+                    const property = declaration.slice(0, separator).trim();
+                    if (property) this.style.setProperty(property, declaration.slice(separator + 1).trim());
+                }
+            } else this[name] = value;
             queueDOMMutation({ type: 'attributes', target: this, attributeName: name, oldValue });
         };
         node.getAttribute = function(name) { return this.attributes[name] ?? null; };
@@ -694,7 +752,16 @@ const installDOMMethods = (node, suppressBridge = false) => {
                 }
             }
         });
-        const styleTarget = node.style || {};
+        const styleTarget = node.style && typeof node.style === 'object' ? node.style : {};
+        for (const declaration of String(node.attributes?.style || '').split(';')) {
+            const separator = declaration.indexOf(':');
+            if (separator < 0) continue;
+            const name = declaration.slice(0, separator).trim();
+            const value = declaration.slice(separator + 1).trim();
+            if (!name) continue;
+            styleTarget[name] = value;
+            styleTarget[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+        }
         const mirrorStyle = function(name, value) {
             if (bridgeHandle() && typeof __blitzUiSetNodeStyle === 'function') {
                 __blitzUiSetNodeStyle(bridgeHandle(), name, value);
@@ -920,6 +987,42 @@ globalThis.__mystralInstallHTMLDocument = html => {
     document.title = textContentOf(document.getElementsByTagName('title')[0]);
     document.readyState = 'loading';
     document.activeElement ||= body;
+    globalThis.getComputedStyle ||= element => {
+        const values = Object.create(null);
+        const inlineText = String(element?.attributes?.style || '');
+        for (const declaration of inlineText.split(';')) {
+            const separator = declaration.indexOf(':');
+            if (separator < 0) continue;
+            const name = declaration.slice(0, separator).trim();
+            const value = declaration.slice(separator + 1).trim();
+            if (!name) continue;
+            values[name] = value;
+            values[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+        }
+        for (const [name, value] of Object.entries(element?.style || {})) {
+            if (typeof value !== 'function') values[name] = String(value);
+        }
+        const defaults = {
+            opacity: '1', transform: 'none',
+            paddingTop: '0px', paddingRight: '0px',
+            paddingBottom: '0px', paddingLeft: '0px',
+            'padding-top': '0px', 'padding-right': '0px',
+            'padding-bottom': '0px', 'padding-left': '0px'
+        };
+        const computed = {
+            getPropertyValue(name) {
+                name = String(name);
+                const camelName = name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+                return values[name] ?? values[camelName] ?? defaults[name] ?? defaults[camelName] ?? '';
+            }
+        };
+        return new Proxy(computed, {
+            get(target, name) {
+                if (name in target) return target[name];
+                return target.getPropertyValue(name);
+            }
+        });
+    };
     return true;
 };
 )JS",

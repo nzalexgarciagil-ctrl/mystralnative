@@ -23,6 +23,7 @@ using CreateBridge = Bridge *(*)(const char *, size_t, const char *, size_t,
 using SharedHandle = intptr_t (*)(const Bridge *);
 using FenceValue = uint64_t (*)(const Bridge *);
 using GetBoundsById = bool (*)(Bridge *, const char *, size_t, double *);
+using ElementsFromPoint = size_t (*)(Bridge *, float, float, char *, size_t);
 using CreateElement = uint64_t (*)(Bridge *, const char *, size_t);
 using AppendNode = bool (*)(Bridge *, uint64_t, uint64_t);
 using AppendNodeById = bool (*)(Bridge *, const char *, size_t, uint64_t);
@@ -35,6 +36,7 @@ using SetTextById = bool (*)(Bridge *, const char *, size_t, const char *,
                              size_t);
 using SetStyleById = bool (*)(Bridge *, const char *, size_t, const char *,
                               size_t, const char *, size_t);
+using PollResources = bool (*)(Bridge *);
 using RenderBridge = double (*)(Bridge *);
 using DestroyBridge = void (*)(Bridge *);
 
@@ -44,6 +46,7 @@ struct Api {
   SharedHandle fenceHandle = nullptr;
   FenceValue fenceValue = nullptr;
   GetBoundsById getBoundsById = nullptr;
+  ElementsFromPoint elementsFromPoint = nullptr;
   CreateElement createElement = nullptr;
   CreateElement createTextNode = nullptr;
   AppendNode appendNode = nullptr;
@@ -60,18 +63,20 @@ struct Api {
   SetTextById setInnerHtmlById = nullptr;
   SetStyleById setAttributeById = nullptr;
   SetStyleById setStyleById = nullptr;
+  PollResources pollResources = nullptr;
   RenderBridge render = nullptr;
   DestroyBridge destroy = nullptr;
 
   bool complete() const {
     return create && sharedHandle && fenceHandle && fenceValue &&
-           getBoundsById && createElement && createTextNode && appendNode &&
+           getBoundsById && elementsFromPoint && createElement &&
+           createTextNode && appendNode &&
            appendNodeById && appendNodeByTag && insertNodeBefore && setNodeAttribute &&
            setNodeInnerHtml && setNodeStyle && setTextNode && setNodeText &&
            removeNode &&
            setTextById &&
-           setInnerHtmlById && setAttributeById && setStyleById && render &&
-           destroy;
+           setInnerHtmlById && setAttributeById && setStyleById &&
+           pollResources && render && destroy;
   }
 };
 
@@ -180,7 +185,7 @@ bool createBridge(const std::string &html, const std::string &css) {
   const std::string overlayCss =
       css +
       "\nhtml,body{background:transparent!important;background-image:none!important;}"
-      "#instructionsFadeBG{display:none!important;}";
+      "#loadingBg,#loadingBg1,#instructionsFadeBG{display:none!important;}";
   g_bridge = g_api.create(html.data(), html.size(), overlayCss.data(),
                           overlayCss.size(), g_width, g_height);
   g_dirty = g_bridge != nullptr;
@@ -217,6 +222,26 @@ void registerBindings() {
   };
   registerIdValue("__blitzUiSetTextById", g_api.setTextById);
   registerIdValue("__blitzUiSetInnerHtmlById", g_api.setInnerHtmlById);
+
+  g_engine->setGlobalProperty(
+      "__blitzUiElementsFromPoint",
+      g_engine->newFunction(
+          "__blitzUiElementsFromPoint",
+          [](void *, const std::vector<js::JSValueHandle> &args) {
+            if (!g_bridge || args.size() < 2) {
+              return g_engine->newString("");
+            }
+            const float x = static_cast<float>(g_engine->toNumber(args[0]));
+            const float y = static_cast<float>(g_engine->toNumber(args[1]));
+            std::vector<char> output(4096);
+            const size_t required = g_api.elementsFromPoint(
+                g_bridge, x, y, output.data(), output.size());
+            if (required >= output.size()) {
+              output.resize(required + 1);
+              g_api.elementsFromPoint(g_bridge, x, y, output.data(), output.size());
+            }
+            return g_engine->newString(output.data());
+          }));
 
   const auto registerIdProperty = [](const char *globalName,
                                      SetStyleById function) {
@@ -457,6 +482,8 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
   g_api.fenceHandle = loadExport<SharedHandle>("blitz_ui_fence_handle");
   g_api.fenceValue = loadExport<FenceValue>("blitz_ui_fence_value");
   g_api.getBoundsById = loadExport<GetBoundsById>("blitz_ui_get_bounds_by_id");
+  g_api.elementsFromPoint =
+      loadExport<ElementsFromPoint>("blitz_ui_elements_from_point");
   g_api.createElement = loadExport<CreateElement>("blitz_ui_create_element");
   g_api.createTextNode =
       loadExport<CreateElement>("blitz_ui_create_text_node");
@@ -482,6 +509,8 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
       loadExport<SetStyleById>("blitz_ui_set_attribute_by_id");
   g_api.setStyleById =
       loadExport<SetStyleById>("blitz_ui_set_style_by_id");
+  g_api.pollResources =
+      loadExport<PollResources>("blitz_ui_poll_resources");
   g_api.render = loadExport<RenderBridge>("blitz_ui_render");
   g_api.destroy = loadExport<DestroyBridge>("blitz_ui_destroy");
   if (!g_api.complete()) {
@@ -503,7 +532,10 @@ bool initBlitzUi(js::Engine *engine, uint32_t width, uint32_t height,
   return true;
 }
 
-void processBlitzUiFrame() {
+bool processBlitzUiFrame() {
+  if (g_bridge) {
+    g_dirty |= g_api.pollResources(g_bridge);
+  }
   if (g_bridge && g_dirty) {
     const double milliseconds = g_api.render(g_bridge);
     if (g_debug) {
@@ -511,7 +543,9 @@ void processBlitzUiFrame() {
                 << std::endl;
     }
     g_dirty = false;
+    return true;
   }
+  return false;
 }
 
 bool compositeBlitzUi(webgl::Context &context) {
@@ -550,7 +584,7 @@ bool isBlitzUiActive() { return g_bridge != nullptr; }
 
 namespace mystral::ui {
 bool initBlitzUi(js::Engine *, uint32_t, uint32_t, bool) { return true; }
-void processBlitzUiFrame() {}
+bool processBlitzUiFrame() { return false; }
 bool compositeBlitzUi(webgl::Context &) { return false; }
 void shutdownBlitzUi() {}
 bool isBlitzUiActive() { return false; }

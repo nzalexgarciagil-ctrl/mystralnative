@@ -201,6 +201,18 @@ SDL_Window* getSDLWindow() {
     return g_window.sdlWindow;
 }
 
+bool setRelativeMouseMode(bool enabled) {
+    if (!g_window.sdlWindow) {
+        return false;
+    }
+    if (!SDL_SetWindowRelativeMouseMode(g_window.sdlWindow, enabled)) {
+        std::cerr << "[Window] Could not " << (enabled ? "enable" : "disable")
+                  << " relative mouse mode: " << SDL_GetError() << std::endl;
+        return false;
+    }
+    return true;
+}
+
 /**
  * Get Metal view (macOS/iOS only)
  */

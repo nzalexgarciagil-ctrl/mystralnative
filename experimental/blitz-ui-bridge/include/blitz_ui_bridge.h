@@ -32,6 +32,12 @@ BLITZ_UI_API bool blitz_ui_get_bounds_by_id(
     const char *id,
     size_t id_len,
     double output[4]);
+BLITZ_UI_API size_t blitz_ui_elements_from_point(
+    BlitzUiBridge *bridge,
+    float x,
+    float y,
+    char *output,
+    size_t output_capacity);
 BLITZ_UI_API uint64_t blitz_ui_create_element(
     BlitzUiBridge *bridge,
     const char *tag_name,
@@ -116,6 +122,7 @@ BLITZ_UI_API bool blitz_ui_set_style_by_id(
     size_t name_len,
     const char *value,
     size_t value_len);
+BLITZ_UI_API bool blitz_ui_poll_resources(BlitzUiBridge *bridge);
 BLITZ_UI_API double blitz_ui_render(BlitzUiBridge *bridge);
 BLITZ_UI_API void blitz_ui_destroy(BlitzUiBridge *bridge);
 

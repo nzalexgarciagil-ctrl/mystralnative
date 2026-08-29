@@ -890,8 +890,9 @@ public:
             debugPhaseStart = now;
         }
 
+        bool uiUpdated = false;
 #ifdef MYSTRAL_HAS_BLITZ_UI
-        ui::processBlitzUiFrame();
+        uiUpdated = ui::processBlitzUiFrame();
 #endif
         if (config_.debug) {
             const auto now = std::chrono::steady_clock::now();
@@ -902,7 +903,7 @@ public:
 
 #ifdef MYSTRAL_HAS_WEBGL
         // WebGL drawing buffers are presented at the frame-compositing boundary.
-        webgl::presentContexts();
+        webgl::presentContexts(uiUpdated);
 #endif
         if (config_.debug) {
             const auto now = std::chrono::steady_clock::now();
@@ -4341,6 +4342,22 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
             })
         );
 
+        jsEngine_->setProperty(canvas, "requestPointerLock",
+            jsEngine_->newFunction("requestPointerLock", [this](void*, const std::vector<js::JSValueHandle>&) {
+                const bool locked = platform::setRelativeMouseMode(true);
+                auto document = jsEngine_->getGlobalProperty("document");
+                jsEngine_->setProperty(document, "pointerLockElement",
+                                       locked ? canvasElement_ : jsEngine_->newNull());
+                auto event = jsEngine_->newObject();
+                jsEngine_->setProperty(event, "type",
+                    jsEngine_->newString(locked ? "pointerlockchange" : "pointerlockerror"));
+                auto dispatch = jsEngine_->getProperty(document, "dispatchEvent");
+                if (jsEngine_->isFunction(dispatch)) {
+                    jsEngine_->call(dispatch, document, {event});
+                }
+                return jsEngine_->newUndefined();
+            }));
+
         // Cache and protect the canvas element
         canvasElement_ = canvas;
         jsEngine_->protect(canvasElement_);
@@ -4355,6 +4372,23 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         jsEngine_->setProperty(document, "domain", jsEngine_->newString(""));
         jsEngine_->setProperty(document, "referrer", jsEngine_->newString(""));
         jsEngine_->setProperty(document, "readyState", jsEngine_->newString("loading"));
+        jsEngine_->setProperty(document, "pointerLockElement", jsEngine_->newNull());
+        jsEngine_->setProperty(document, "exitPointerLock",
+            jsEngine_->newFunction("exitPointerLock", [this](void*, const std::vector<js::JSValueHandle>&) {
+                const bool unlocked = platform::setRelativeMouseMode(false);
+                auto document = jsEngine_->getGlobalProperty("document");
+                if (unlocked) {
+                    jsEngine_->setProperty(document, "pointerLockElement", jsEngine_->newNull());
+                }
+                auto event = jsEngine_->newObject();
+                jsEngine_->setProperty(event, "type",
+                    jsEngine_->newString(unlocked ? "pointerlockchange" : "pointerlockerror"));
+                auto dispatch = jsEngine_->getProperty(document, "dispatchEvent");
+                if (jsEngine_->isFunction(dispatch)) {
+                    jsEngine_->call(dispatch, document, {event});
+                }
+                return jsEngine_->newUndefined();
+            }));
 
         // document.addEventListener
         jsEngine_->setProperty(document, "addEventListener",
@@ -4611,6 +4645,8 @@ globalThis.__mystralNativeDecodeDracoAsync = function(buffer, attrs) {
         jsEngine_->setGlobalProperty("frames", window);
         jsEngine_->setGlobalProperty("opener", jsEngine_->newNull());
         jsEngine_->setProperty(window, "length", jsEngine_->newNumber(0));
+        jsEngine_->setProperty(window, "atob", jsEngine_->getGlobalProperty("atob"));
+        jsEngine_->setProperty(window, "btoa", jsEngine_->getGlobalProperty("btoa"));
 
         // Set 'self' to point to global object (required by Three.js and other libs)
         // In browsers, 'self' refers to the global object (same as 'this' at global scope)

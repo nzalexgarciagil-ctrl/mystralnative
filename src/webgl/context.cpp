@@ -63,12 +63,24 @@ struct Context::Impl {
   std::string shadingLanguageVersionName;
   bool initialized = false;
   bool windowSurface = false;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint64_t clearCount = 0;
+  uint64_t drawCount = 0;
+  uint64_t contentVersion = 0;
+  uint64_t drawsSinceClear = 0;
+  uint32_t lastClearMask = 0;
+  float lastClearColor[4] = {0, 0, 0, 0};
   GLuint compositorProgram = 0;
   GLuint compositorVertexArray = 0;
   GLint compositorTextureUniform = -1;
   GLuint canvas2DTexture = 0;
   uint32_t canvas2DTextureWidth = 0;
   uint32_t canvas2DTextureHeight = 0;
+  GLuint retainedColorTexture = 0;
+  GLuint retainedFramebuffer = 0;
+  uint32_t retainedWidth = 0;
+  uint32_t retainedHeight = 0;
   std::vector<uint8_t> canvas2DPreviousPixels;
 
   PFNEGLGETPROCADDRESSPROC eglGetProcAddress = nullptr;
@@ -82,6 +94,7 @@ struct Context::Impl {
   PFNEGLMAKECURRENTPROC eglMakeCurrent = nullptr;
   PFNEGLSWAPBUFFERSPROC eglSwapBuffers = nullptr;
   PFNEGLSWAPINTERVALPROC eglSwapInterval = nullptr;
+  PFNEGLSURFACEATTRIBPROC eglSurfaceAttrib = nullptr;
   PFNEGLDESTROYSURFACEPROC eglDestroySurface = nullptr;
   PFNEGLDESTROYCONTEXTPROC eglDestroyContext = nullptr;
   PFNEGLGETERRORPROC eglGetError = nullptr;
@@ -95,6 +108,7 @@ struct Context::Impl {
   PFNGLBLENDEQUATIONSEPARATEPROC glBlendEquationSeparate = nullptr;
   PFNGLBLENDFUNCPROC glBlendFunc = nullptr;
   PFNGLBLENDFUNCSEPARATEPROC glBlendFuncSeparate = nullptr;
+  PFNGLBLITFRAMEBUFFERPROC glBlitFramebuffer = nullptr;
   PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer = nullptr;
   PFNGLBINDRENDERBUFFERPROC glBindRenderbuffer = nullptr;
   PFNGLBINDTEXTUREPROC glBindTexture = nullptr;
@@ -107,6 +121,7 @@ struct Context::Impl {
   PFNGLCLEARSTENCILPROC glClearStencil = nullptr;
   PFNGLCOLORMASKPROC glColorMask = nullptr;
   PFNGLCOMPILESHADERPROC glCompileShader = nullptr;
+  PFNGLCOPYTEXSUBIMAGE2DPROC glCopyTexSubImage2D = nullptr;
   PFNGLCREATEPROGRAMPROC glCreateProgram = nullptr;
   PFNGLCREATESHADERPROC glCreateShader = nullptr;
   PFNGLCULLFACEPROC glCullFace = nullptr;
@@ -123,6 +138,7 @@ struct Context::Impl {
   PFNGLFINISHPROC glFinish = nullptr;
   PFNGLFRAMEBUFFERRENDERBUFFERPROC glFramebufferRenderbuffer = nullptr;
   PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D = nullptr;
+  PFNGLFRAMEBUFFERTEXTURELAYERPROC glFramebufferTextureLayer = nullptr;
   PFNGLFRONTFACEPROC glFrontFace = nullptr;
   PFNGLGENERATEMIPMAPPROC glGenerateMipmap = nullptr;
   PFNGLGENBUFFERSPROC glGenBuffers = nullptr;
@@ -142,12 +158,15 @@ struct Context::Impl {
   PFNGLGETSHADERIVPROC glGetShaderiv = nullptr;
   PFNGLGETSHADERPRECISIONFORMATPROC glGetShaderPrecisionFormat = nullptr;
   PFNGLGETUNIFORMLOCATIONPROC glGetUniformLocation = nullptr;
+  PFNGLINVALIDATEFRAMEBUFFERPROC glInvalidateFramebuffer = nullptr;
   PFNGLLINKPROGRAMPROC glLinkProgram = nullptr;
   PFNGLLINEWIDTHPROC glLineWidth = nullptr;
   PFNGLPIXELSTOREIPROC glPixelStorei = nullptr;
   PFNGLPOLYGONOFFSETPROC glPolygonOffset = nullptr;
+  PFNGLREADBUFFERPROC glReadBuffer = nullptr;
   PFNGLREADPIXELSPROC glReadPixels = nullptr;
   PFNGLRENDERBUFFERSTORAGEPROC glRenderbufferStorage = nullptr;
+  PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC glRenderbufferStorageMultisample = nullptr;
   PFNGLSAMPLECOVERAGEPROC glSampleCoverage = nullptr;
   PFNGLSCISSORPROC glScissor = nullptr;
   PFNGLSHADERSOURCEPROC glShaderSource = nullptr;
@@ -225,6 +244,7 @@ struct Context::Impl {
     LOAD_EGL(eglMakeCurrent);
     LOAD_EGL(eglSwapBuffers);
     LOAD_EGL(eglSwapInterval);
+    LOAD_EGL(eglSurfaceAttrib);
     LOAD_EGL(eglDestroySurface);
     LOAD_EGL(eglDestroyContext);
     LOAD_EGL(eglGetError);
@@ -251,6 +271,7 @@ struct Context::Impl {
     LOAD_GL(glBlendEquationSeparate);
     LOAD_GL(glBlendFunc);
     LOAD_GL(glBlendFuncSeparate);
+    LOAD_GL(glBlitFramebuffer);
     LOAD_GL(glBindFramebuffer);
     LOAD_GL(glBindRenderbuffer);
     LOAD_GL(glBindTexture);
@@ -263,6 +284,7 @@ struct Context::Impl {
     LOAD_GL(glClearStencil);
     LOAD_GL(glColorMask);
     LOAD_GL(glCompileShader);
+    LOAD_GL(glCopyTexSubImage2D);
     LOAD_GL(glCreateProgram);
     LOAD_GL(glCreateShader);
     LOAD_GL(glCullFace);
@@ -279,6 +301,7 @@ struct Context::Impl {
     LOAD_GL(glFinish);
     LOAD_GL(glFramebufferRenderbuffer);
     LOAD_GL(glFramebufferTexture2D);
+    LOAD_GL(glFramebufferTextureLayer);
     LOAD_GL(glFrontFace);
     LOAD_GL(glGenerateMipmap);
     LOAD_GL(glGenBuffers);
@@ -298,12 +321,15 @@ struct Context::Impl {
     LOAD_GL(glGetShaderiv);
     LOAD_GL(glGetShaderPrecisionFormat);
     LOAD_GL(glGetUniformLocation);
+    LOAD_GL(glInvalidateFramebuffer);
     LOAD_GL(glLinkProgram);
     LOAD_GL(glLineWidth);
     LOAD_GL(glPixelStorei);
     LOAD_GL(glPolygonOffset);
+    LOAD_GL(glReadBuffer);
     LOAD_GL(glReadPixels);
     LOAD_GL(glRenderbufferStorage);
+    LOAD_GL(glRenderbufferStorageMultisample);
     LOAD_GL(glSampleCoverage);
     LOAD_GL(glScissor);
     LOAD_GL(glShaderSource);
@@ -344,9 +370,12 @@ struct Context::Impl {
            glIsEnabled && glBlendColor && glBlendEquation &&
            glBlendEquationSeparate && glBlendFunc && glBlendFuncSeparate &&
            glLineWidth && glPolygonOffset && glSampleCoverage &&
+           glBlitFramebuffer && glFramebufferTextureLayer &&
+           glInvalidateFramebuffer && glReadBuffer &&
+           glRenderbufferStorageMultisample &&
            glStencilFunc && glStencilFuncSeparate && glStencilMask &&
            glStencilMaskSeparate && glStencilOp && glStencilOpSeparate &&
-           glGetError;
+           glCopyTexSubImage2D && glGetError;
   }
 };
 
@@ -359,6 +388,8 @@ bool Context::initialize(uint32_t width, uint32_t height,
                          void *nativeWindow) {
   shutdown();
   impl_ = std::make_unique<Impl>();
+  impl_->width = width;
+  impl_->height = height;
 
   if (width == 0 || height == 0) {
     return impl_->fail("WebGL drawing buffer dimensions must be non-zero");
@@ -458,6 +489,11 @@ bool Context::initialize(uint32_t width, uint32_t height,
     return impl_->fail(nativeWindow
                            ? "Could not create an ANGLE WebGL2 window surface"
                            : "Could not create an ANGLE WebGL2 drawing buffer");
+  }
+
+  if (impl_->windowSurface && impl_->eglSurfaceAttrib) {
+    impl_->eglSurfaceAttrib(impl_->display, impl_->surface, EGL_SWAP_BEHAVIOR,
+                            EGL_BUFFER_PRESERVED);
   }
 
   if (!impl_->eglMakeCurrent(impl_->display, impl_->surface, impl_->surface,
@@ -602,6 +638,80 @@ uint32_t Context::importD3D11Texture(void *nativeTexture) {
     return 0;
   }
   return texture;
+}
+
+bool Context::retainDefaultFramebuffer() {
+  if (!impl_ || !impl_->initialized || !impl_->windowSurface || !makeCurrent()) {
+    return false;
+  }
+
+  GLint viewport[4] = {};
+  GLint previousActiveTexture = 0;
+  GLint previousTexture = 0;
+  GLint previousReadFramebuffer = 0;
+  impl_->glGetIntegerv(GL_VIEWPORT, viewport);
+  impl_->glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+  impl_->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+  impl_->glActiveTexture(GL_TEXTURE0);
+  impl_->glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+
+  if (!impl_->retainedColorTexture) {
+    impl_->glGenTextures(1, &impl_->retainedColorTexture);
+  }
+  impl_->glBindTexture(GL_TEXTURE_2D, impl_->retainedColorTexture);
+  if (impl_->retainedWidth != static_cast<uint32_t>(viewport[2]) ||
+      impl_->retainedHeight != static_cast<uint32_t>(viewport[3])) {
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    impl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    impl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, viewport[2], viewport[3],
+                        0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    impl_->retainedWidth = static_cast<uint32_t>(viewport[2]);
+    impl_->retainedHeight = static_cast<uint32_t>(viewport[3]);
+  }
+  impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  impl_->glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport[0], viewport[1],
+                            viewport[2], viewport[3]);
+
+  impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER,
+                           static_cast<GLuint>(previousReadFramebuffer));
+  impl_->glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+  impl_->glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+  return impl_->glGetError() == GL_NO_ERROR;
+}
+
+bool Context::restoreDefaultFramebuffer() {
+  if (!impl_ || !impl_->initialized || !impl_->windowSurface ||
+      !impl_->retainedColorTexture || !makeCurrent()) {
+    return false;
+  }
+
+  GLint previousReadFramebuffer = 0;
+  GLint previousDrawFramebuffer = 0;
+  impl_->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+  impl_->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFramebuffer);
+  const GLboolean scissorEnabled = impl_->glIsEnabled(GL_SCISSOR_TEST);
+  if (!impl_->retainedFramebuffer) {
+    impl_->glGenFramebuffers(1, &impl_->retainedFramebuffer);
+  }
+  impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER, impl_->retainedFramebuffer);
+  impl_->glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                GL_TEXTURE_2D, impl_->retainedColorTexture, 0);
+  impl_->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+  impl_->glDisable(GL_SCISSOR_TEST);
+  impl_->glBlitFramebuffer(
+      0, 0, static_cast<GLint>(impl_->retainedWidth),
+      static_cast<GLint>(impl_->retainedHeight), 0, 0,
+      static_cast<GLint>(impl_->retainedWidth),
+      static_cast<GLint>(impl_->retainedHeight), GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  scissorEnabled ? impl_->glEnable(GL_SCISSOR_TEST)
+                 : impl_->glDisable(GL_SCISSOR_TEST);
+  impl_->glBindFramebuffer(GL_READ_FRAMEBUFFER,
+                           static_cast<GLuint>(previousReadFramebuffer));
+  impl_->glBindFramebuffer(GL_DRAW_FRAMEBUFFER,
+                           static_cast<GLuint>(previousDrawFramebuffer));
+  return impl_->glGetError() == GL_NO_ERROR;
 }
 
 bool Context::compositeTexture(uint32_t texture) {
@@ -806,6 +916,22 @@ bool Context::compositePixels(const uint8_t *pixels, uint32_t width,
 bool Context::isInitialized() const { return impl_ && impl_->initialized; }
 bool Context::isWindowSurface() const {
   return impl_ && impl_->initialized && impl_->windowSurface;
+}
+uint32_t Context::width() const { return impl_ ? impl_->width : 0; }
+uint32_t Context::height() const { return impl_ ? impl_->height : 0; }
+uint64_t Context::clearCount() const { return impl_ ? impl_->clearCount : 0; }
+uint64_t Context::drawCount() const { return impl_ ? impl_->drawCount : 0; }
+uint64_t Context::contentVersion() const {
+  return impl_ ? impl_->contentVersion : 0;
+}
+uint64_t Context::drawsSinceClear() const {
+  return impl_ ? impl_->drawsSinceClear : 0;
+}
+uint32_t Context::lastClearMask() const {
+  return impl_ ? impl_->lastClearMask : 0;
+}
+const float *Context::lastClearColor() const {
+  return impl_ ? impl_->lastClearColor : nullptr;
 }
 const std::string &Context::errorMessage() const { return impl_->error; }
 const std::string &Context::renderer() const { return impl_->rendererName; }
@@ -1141,14 +1267,48 @@ void Context::framebufferTexture2D(uint32_t target, uint32_t attachment,
   impl_->glFramebufferTexture2D(target, attachment, textureTarget, texture,
                                 level);
 }
+void Context::framebufferTextureLayer(uint32_t target, uint32_t attachment,
+                                      uint32_t texture, int32_t level,
+                                      int32_t layer) {
+  makeCurrent();
+  impl_->glFramebufferTextureLayer(target, attachment, texture, level, layer);
+}
 void Context::renderbufferStorage(uint32_t target, uint32_t internalFormat,
                                   int32_t width, int32_t height) {
   makeCurrent();
   impl_->glRenderbufferStorage(target, internalFormat, width, height);
 }
+void Context::renderbufferStorageMultisample(uint32_t target, int32_t samples,
+                                             uint32_t internalFormat,
+                                             int32_t width, int32_t height) {
+  makeCurrent();
+  impl_->glRenderbufferStorageMultisample(target, samples, internalFormat,
+                                          width, height);
+}
 void Context::drawBuffers(const std::vector<uint32_t> &buffers) {
   makeCurrent();
   impl_->glDrawBuffers(static_cast<GLsizei>(buffers.size()), buffers.data());
+}
+void Context::readBuffer(uint32_t source) {
+  makeCurrent();
+  impl_->glReadBuffer(source);
+}
+void Context::blitFramebuffer(int32_t sourceX0, int32_t sourceY0,
+                              int32_t sourceX1, int32_t sourceY1,
+                              int32_t destinationX0, int32_t destinationY0,
+                              int32_t destinationX1, int32_t destinationY1,
+                              uint32_t mask, uint32_t filter) {
+  makeCurrent();
+  impl_->glBlitFramebuffer(sourceX0, sourceY0, sourceX1, sourceY1,
+                           destinationX0, destinationY0, destinationX1,
+                           destinationY1, mask, filter);
+}
+void Context::invalidateFramebuffer(
+    uint32_t target, const std::vector<uint32_t> &attachments) {
+  makeCurrent();
+  impl_->glInvalidateFramebuffer(target,
+                                 static_cast<GLsizei>(attachments.size()),
+                                 attachments.data());
 }
 
 void Context::texImage2D(uint32_t target, int32_t level, int32_t internalFormat,
@@ -1230,25 +1390,44 @@ void Context::viewport(int32_t x, int32_t y, int32_t width, int32_t height) {
 }
 void Context::clearColor(float red, float green, float blue, float alpha) {
   makeCurrent();
+  impl_->lastClearColor[0] = red;
+  impl_->lastClearColor[1] = green;
+  impl_->lastClearColor[2] = blue;
+  impl_->lastClearColor[3] = alpha;
   impl_->glClearColor(red, green, blue, alpha);
 }
 void Context::clear(uint32_t mask) {
   makeCurrent();
+  impl_->clearCount++;
+  impl_->lastClearMask = mask;
+  if ((mask & GL_COLOR_BUFFER_BIT) != 0) {
+    impl_->contentVersion++;
+    impl_->drawsSinceClear = 0;
+  }
   impl_->glClear(mask);
 }
 void Context::drawArrays(uint32_t mode, int32_t first, int32_t count) {
   makeCurrent();
+  impl_->drawCount++;
+  impl_->contentVersion++;
+  impl_->drawsSinceClear++;
   impl_->glDrawArrays(mode, first, count);
 }
 void Context::drawElements(uint32_t mode, int32_t count, uint32_t type,
                            size_t offset) {
   makeCurrent();
+  impl_->drawCount++;
+  impl_->contentVersion++;
+  impl_->drawsSinceClear++;
   impl_->glDrawElements(mode, count, type,
                         reinterpret_cast<const void *>(offset));
 }
 void Context::drawElementsInstanced(uint32_t mode, int32_t count, uint32_t type,
                                     size_t offset, int32_t instanceCount) {
   makeCurrent();
+  impl_->drawCount++;
+  impl_->contentVersion++;
+  impl_->drawsSinceClear++;
   impl_->glDrawElementsInstanced(
       mode, count, type, reinterpret_cast<const void *>(offset), instanceCount);
 }
@@ -1300,9 +1479,19 @@ bool Context::makeCurrent() { return false; }
 bool Context::present() { return false; }
 void *Context::nativeD3D11Device() { return nullptr; }
 uint32_t Context::importD3D11Texture(void *) { return 0; }
+bool Context::retainDefaultFramebuffer() { return false; }
+bool Context::restoreDefaultFramebuffer() { return false; }
 bool Context::compositeTexture(uint32_t) { return false; }
 bool Context::isInitialized() const { return false; }
 bool Context::isWindowSurface() const { return false; }
+uint32_t Context::width() const { return 0; }
+uint32_t Context::height() const { return 0; }
+uint64_t Context::clearCount() const { return 0; }
+uint64_t Context::drawCount() const { return 0; }
+uint64_t Context::contentVersion() const { return 0; }
+uint64_t Context::drawsSinceClear() const { return 0; }
+uint32_t Context::lastClearMask() const { return 0; }
+const float *Context::lastClearColor() const { return nullptr; }
 const std::string &Context::errorMessage() const { return impl_->error; }
 const std::string &Context::renderer() const { return impl_->error; }
 const std::string &Context::version() const { return impl_->error; }

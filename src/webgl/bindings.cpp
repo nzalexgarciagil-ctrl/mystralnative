@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -34,7 +35,10 @@ bool g_presentFailureLogged = false;
 uint64_t g_debugPresentFrames = 0;
 double g_debugCompositeMs = 0.0;
 double g_debugSwapMs = 0.0;
+uint64_t g_alphaDebugFrames = 0;
+uint64_t g_contextDebugFrames = 0;
 std::vector<std::unique_ptr<Context>> g_contexts;
+std::vector<uint64_t> g_presentedContentVersions;
 
 uint32_t toUint32(js::JSValueHandle value) {
   return static_cast<uint32_t>(g_engine->toNumber(value));
@@ -245,6 +249,7 @@ void installConstants(js::JSValueHandle object) {
   WEBGL_CONSTANT(CCW);
   WEBGL_CONSTANT(FRONT);
   WEBGL_CONSTANT(BACK);
+  WEBGL_CONSTANT(BLEND);
   WEBGL_CONSTANT(CULL_FACE);
   WEBGL_CONSTANT(DEPTH_TEST);
   WEBGL_CONSTANT(STENCIL_TEST);
@@ -275,9 +280,16 @@ void installConstants(js::JSValueHandle object) {
   WEBGL_CONSTANT(MIRRORED_REPEAT);
   WEBGL_CONSTANT(FRAMEBUFFER);
   WEBGL_CONSTANT(DRAW_FRAMEBUFFER);
+  WEBGL_CONSTANT(READ_FRAMEBUFFER);
+  WEBGL_CONSTANT(DRAW_FRAMEBUFFER_BINDING);
+  WEBGL_CONSTANT(READ_FRAMEBUFFER_BINDING);
   WEBGL_CONSTANT(RENDERBUFFER);
+  WEBGL_CONSTANT(RENDERBUFFER_SAMPLES);
   WEBGL_CONSTANT(COLOR_ATTACHMENT0);
   WEBGL_CONSTANT(DEPTH_ATTACHMENT);
+  WEBGL_CONSTANT(STENCIL_ATTACHMENT);
+  WEBGL_CONSTANT(DEPTH_STENCIL_ATTACHMENT);
+  WEBGL_CONSTANT(DEPTH24_STENCIL8);
   WEBGL_CONSTANT(UNPACK_ALIGNMENT);
 #undef WEBGL_CONSTANT
   setConstant(object, "UNPACK_FLIP_Y_WEBGL", 0x9240);
@@ -333,6 +345,8 @@ bool initBindings(js::Engine *engine, bool debug) {
   g_debugPresentFrames = 0;
   g_debugCompositeMs = 0.0;
   g_debugSwapMs = 0.0;
+  g_alphaDebugFrames = 0;
+  g_contextDebugFrames = 0;
 
   SDL_Window *sdlWindow = platform::getSDLWindow();
   if (sdlWindow) {
@@ -355,20 +369,67 @@ globalThis.__mystralSetWebGL2Prototype = value => {
   Object.setPrototypeOf(value, WebGL2RenderingContext.prototype);
   return value;
 };
+const __mystralMissingWebGLProperties = new Set();
+globalThis.__mystralTraceMissingWebGL = value => new Proxy(value, {
+  get(target, property, receiver) {
+    const result = Reflect.get(target, property, receiver);
+    if (result === undefined && !__mystralMissingWebGLProperties.has(property)) {
+      __mystralMissingWebGLProperties.add(property);
+      console.log(`[WebGL] Missing property: ${String(property)}`);
+    }
+    return result;
+  }
+});
 )JS",
                             "<webgl-bindings>");
 }
 
-void presentContexts() {
-  for (const auto &context : g_contexts) {
+void presentContexts(bool force) {
+  const bool reportContexts =
+      std::getenv("MYSTRAL_WEBGL_CONTEXT_DEBUG") != nullptr &&
+      (++g_contextDebugFrames % 120 == 0);
+  for (size_t contextIndex = 0; contextIndex < g_contexts.size(); ++contextIndex) {
+    const auto &context = g_contexts[contextIndex];
     if (!context->isWindowSurface()) {
       continue;
     }
+    const uint64_t contentVersion = context->contentVersion();
+    const bool contentChanged =
+        g_presentedContentVersions[contextIndex] != contentVersion;
+    if (!contentChanged && !force) {
+      continue;
+    }
+    if (contentChanged) {
+      if (!context->retainDefaultFramebuffer() && !g_presentFailureLogged) {
+        std::cerr << "[WebGL] Could not retain game framebuffer" << std::endl;
+        g_presentFailureLogged = true;
+      }
+    } else if (!context->restoreDefaultFramebuffer() &&
+               !g_presentFailureLogged) {
+      std::cerr << "[WebGL] Could not restore game framebuffer" << std::endl;
+      g_presentFailureLogged = true;
+    }
     const auto compositeStart = std::chrono::steady_clock::now();
+    const bool debugAlpha = std::getenv("MYSTRAL_COMPOSITOR_DEBUG_PIXEL") != nullptr;
+    const bool sampleAlpha = debugAlpha && (++g_alphaDebugFrames % 120 == 0);
+    uint8_t beforeCanvas[4] = {};
+    uint8_t afterCanvas[4] = {};
+    uint8_t afterBlitz[4] = {};
+    int debugWidth = 0;
+    int debugHeight = 0;
+    if (sampleAlpha) {
+      platform::getWindowSize(&debugWidth, &debugHeight);
+      context->readPixels(debugWidth / 2, debugHeight / 2, 1, 1, GL_RGBA,
+                          GL_UNSIGNED_BYTE, beforeCanvas);
+    }
     if (!mystral::webgpu::compositeCanvas2DToWebGL(*context) &&
         !g_presentFailureLogged) {
       std::cerr << "[WebGL] Canvas2D composition failed" << std::endl;
       g_presentFailureLogged = true;
+    }
+    if (sampleAlpha) {
+      context->readPixels(debugWidth / 2, debugHeight / 2, 1, 1, GL_RGBA,
+                          GL_UNSIGNED_BYTE, afterCanvas);
     }
 #ifdef MYSTRAL_HAS_BLITZ_UI
     if (mystral::ui::isBlitzUiActive() &&
@@ -378,10 +439,29 @@ void presentContexts() {
       g_presentFailureLogged = true;
     }
 #endif
+    if (sampleAlpha) {
+      context->readPixels(debugWidth / 2, debugHeight / 2, 1, 1, GL_RGBA,
+                          GL_UNSIGNED_BYTE, afterBlitz);
+      std::cout << "[WebGL] Composite pixel before="
+                << static_cast<int>(beforeCanvas[0]) << ","
+                << static_cast<int>(beforeCanvas[1]) << ","
+                << static_cast<int>(beforeCanvas[2]) << ","
+                << static_cast<int>(beforeCanvas[3]) << " canvas="
+                << static_cast<int>(afterCanvas[0]) << ","
+                << static_cast<int>(afterCanvas[1]) << ","
+                << static_cast<int>(afterCanvas[2]) << ","
+                << static_cast<int>(afterCanvas[3]) << " blitz="
+                << static_cast<int>(afterBlitz[0]) << ","
+                << static_cast<int>(afterBlitz[1]) << ","
+                << static_cast<int>(afterBlitz[2]) << ","
+                << static_cast<int>(afterBlitz[3]) << std::endl;
+    }
     const auto swapStart = std::chrono::steady_clock::now();
     if (!context->present() && !g_presentFailureLogged) {
       std::cerr << "[WebGL] ANGLE window presentation failed" << std::endl;
       g_presentFailureLogged = true;
+    } else {
+      g_presentedContentVersions[contextIndex] = contentVersion;
     }
     if (g_debug) {
       const auto finished = std::chrono::steady_clock::now();
@@ -398,12 +478,33 @@ void presentContexts() {
       }
     }
   }
+  if (reportContexts) {
+    for (size_t index = 0; index < g_contexts.size(); ++index) {
+      const auto &context = g_contexts[index];
+      const auto viewport = context->getIntegers(GL_VIEWPORT, 4);
+      const float *clearColor = context->lastClearColor();
+      std::cout << "[WebGL] Context " << index << " " << context->width()
+                << "x" << context->height() << " surface="
+                << (context->isWindowSurface() ? "window" : "offscreen")
+                << " clears=" << context->clearCount()
+                << " draws=" << context->drawCount()
+                << " contentVersion=" << context->contentVersion()
+                << " drawsSinceClear=" << context->drawsSinceClear()
+                << " clearMask=0x" << std::hex << context->lastClearMask()
+                << std::dec << " clearColor=" << clearColor[0] << ","
+                << clearColor[1]
+                << "," << clearColor[2] << "," << clearColor[3]
+                << " viewport=" << viewport[0] << "," << viewport[1] << ","
+                << viewport[2] << "," << viewport[3] << std::endl;
+    }
+  }
 }
 
 bool hasWindowContext() { return g_windowContextClaimed; }
 
 void shutdownBindings() {
   g_contexts.clear();
+  g_presentedContentVersions.clear();
   g_engine = nullptr;
   g_nativeWindow = nullptr;
   g_windowContextClaimed = false;
@@ -411,6 +512,8 @@ void shutdownBindings() {
   g_debugPresentFrames = 0;
   g_debugCompositeMs = 0.0;
   g_debugSwapMs = 0.0;
+  g_alphaDebugFrames = 0;
+  g_contextDebugFrames = 0;
 }
 
 js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
@@ -443,6 +546,7 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
 
   Context *capturedContext = context.get();
   g_contexts.push_back(std::move(context));
+  g_presentedContentVersions.push_back(0);
 
   if (g_debug) {
     std::cout << "[WebGL] Renderer: " << capturedContext->renderer()
@@ -1176,6 +1280,18 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             return g_engine->newUndefined();
           }));
   engine->setProperty(
+      gl, "framebufferTextureLayer",
+      engine->newFunction(
+          "framebufferTextureLayer",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 5, "framebufferTextureLayer"))
+              capturedContext->framebufferTextureLayer(
+                  toUint32(args[0]), toUint32(args[1]),
+                  unwrapGLObject(args[2]), toInt32(args[3]), toInt32(args[4]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
       gl, "renderbufferStorage",
       engine->newFunction(
           "renderbufferStorage",
@@ -1188,6 +1304,18 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
             return g_engine->newUndefined();
           }));
   engine->setProperty(
+      gl, "renderbufferStorageMultisample",
+      engine->newFunction(
+          "renderbufferStorageMultisample",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 5, "renderbufferStorageMultisample"))
+              capturedContext->renderbufferStorageMultisample(
+                  toUint32(args[0]), toInt32(args[1]), toUint32(args[2]),
+                  toInt32(args[3]), toInt32(args[4]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
       gl, "drawBuffers",
       engine->newFunction(
           "drawBuffers",
@@ -1195,6 +1323,41 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
                             const std::vector<js::JSValueHandle> &args) {
             if (requireArguments(args, 1, "drawBuffers"))
               capturedContext->drawBuffers(readNumericArray<uint32_t>(args[0]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "readBuffer",
+      engine->newFunction(
+          "readBuffer",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 1, "readBuffer"))
+              capturedContext->readBuffer(toUint32(args[0]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "blitFramebuffer",
+      engine->newFunction(
+          "blitFramebuffer",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 10, "blitFramebuffer"))
+              capturedContext->blitFramebuffer(
+                  toInt32(args[0]), toInt32(args[1]), toInt32(args[2]),
+                  toInt32(args[3]), toInt32(args[4]), toInt32(args[5]),
+                  toInt32(args[6]), toInt32(args[7]), toUint32(args[8]),
+                  toUint32(args[9]));
+            return g_engine->newUndefined();
+          }));
+  engine->setProperty(
+      gl, "invalidateFramebuffer",
+      engine->newFunction(
+          "invalidateFramebuffer",
+          [capturedContext](void *,
+                            const std::vector<js::JSValueHandle> &args) {
+            if (requireArguments(args, 2, "invalidateFramebuffer"))
+              capturedContext->invalidateFramebuffer(
+                  toUint32(args[0]), readNumericArray<uint32_t>(args[1]));
             return g_engine->newUndefined();
           }));
 
@@ -1577,6 +1740,12 @@ js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t width,
   if (engine->isFunction(setPrototype)) {
     engine->call(setPrototype, engine->newUndefined(), {gl});
   }
+  if (std::getenv("MYSTRAL_WEBGL_TRACE_MISSING")) {
+    auto traceMissing = engine->getGlobalProperty("__mystralTraceMissingWebGL");
+    if (engine->isFunction(traceMissing)) {
+      gl = engine->call(traceMissing, engine->newUndefined(), {gl});
+    }
+  }
   engine->resumeFrameTracking();
   return gl;
 }
@@ -1592,7 +1761,7 @@ contextAttributesFromJS(js::Engine *, const std::vector<js::JSValueHandle> &) {
   return {};
 }
 bool initBindings(js::Engine *, bool) { return false; }
-void presentContexts() {}
+void presentContexts(bool) {}
 bool hasWindowContext() { return false; }
 void shutdownBindings() {}
 js::JSValueHandle createContextJSObject(js::Engine *engine, uint32_t, uint32_t,

@@ -6,6 +6,7 @@ build/
 build-*/
 */build/
 */build-*/
+target/
 
 # CMake
 CMakeCache.txt

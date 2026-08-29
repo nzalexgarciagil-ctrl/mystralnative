@@ -33,6 +33,11 @@ bool shouldQuit();
 SDL_Window* getSDLWindow();
 
 /**
+ * Enable or disable window-scoped relative mouse input.
+ */
+bool setRelativeMouseMode(bool enabled);
+
+/**
  * Get Metal view (macOS/iOS only)
  */
 void* getMetalView();

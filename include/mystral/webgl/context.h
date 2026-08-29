@@ -52,11 +52,21 @@ public:
   // ANGLE. Imported D3D11 textures are exposed as regular GL textures.
   void *nativeD3D11Device();
   uint32_t importD3D11Texture(void *nativeTexture);
+  bool retainDefaultFramebuffer();
+  bool restoreDefaultFramebuffer();
   bool compositeTexture(uint32_t texture);
   bool compositePixels(const uint8_t *pixels, uint32_t width, uint32_t height);
 
   bool isInitialized() const;
   bool isWindowSurface() const;
+  uint32_t width() const;
+  uint32_t height() const;
+  uint64_t clearCount() const;
+  uint64_t drawCount() const;
+  uint64_t contentVersion() const;
+  uint64_t drawsSinceClear() const;
+  uint32_t lastClearMask() const;
+  const float *lastClearColor() const;
   const std::string &errorMessage() const;
   const std::string &renderer() const;
   const std::string &version() const;
@@ -139,9 +149,21 @@ public:
   void framebufferTexture2D(uint32_t target, uint32_t attachment,
                             uint32_t textureTarget, uint32_t texture,
                             int32_t level);
+  void framebufferTextureLayer(uint32_t target, uint32_t attachment,
+                               uint32_t texture, int32_t level, int32_t layer);
   void renderbufferStorage(uint32_t target, uint32_t internalFormat,
                            int32_t width, int32_t height);
+  void renderbufferStorageMultisample(uint32_t target, int32_t samples,
+                                      uint32_t internalFormat, int32_t width,
+                                      int32_t height);
   void drawBuffers(const std::vector<uint32_t> &buffers);
+  void readBuffer(uint32_t source);
+  void blitFramebuffer(int32_t sourceX0, int32_t sourceY0, int32_t sourceX1,
+                       int32_t sourceY1, int32_t destinationX0,
+                       int32_t destinationY0, int32_t destinationX1,
+                       int32_t destinationY1, uint32_t mask, uint32_t filter);
+  void invalidateFramebuffer(uint32_t target,
+                             const std::vector<uint32_t> &attachments);
 
   void texImage2D(uint32_t target, int32_t level, int32_t internalFormat,
                   int32_t width, int32_t height, int32_t border,
@@ -190,7 +212,7 @@ bool initBindings(js::Engine *engine, bool debug = false);
 ContextAttributes
 contextAttributesFromJS(js::Engine *engine,
                         const std::vector<js::JSValueHandle> &args);
-void presentContexts();
+void presentContexts(bool force = false);
 bool hasWindowContext();
 void shutdownBindings();
 js::JSValueHandle
